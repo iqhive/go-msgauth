@@ -1,7 +1,11 @@
 package dmarc
 
 import (
+	"context"
+	"errors"
+	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,5 +68,25 @@ func expectRecord(t *testing.T, txt string, want Record) {
 		t.Errorf("Expected no error when parsing %q, got: %v", txt, err)
 	} else if !reflect.DeepEqual(rec, &want) {
 		t.Errorf("Expected record %q to be\n%+v\n but got\n%+v", txt, &want, rec)
+	}
+}
+
+// Without a trailing dot, the resolver also tries the suffixes of its search
+// list, and reports the outcome of the last one.
+func TestLookup_fullyQualified(t *testing.T) {
+	defaultResolver := net.DefaultResolver
+	defer func() { net.DefaultResolver = defaultResolver }()
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return nil, errors.New("no network in tests")
+		},
+	}
+
+	for _, domain := range []string{"example.org", "example.org."} {
+		_, err := Lookup(domain)
+		if err == nil || !strings.Contains(err.Error(), "lookup _dmarc.example.org. ") {
+			t.Errorf("Expected a lookup with a fully-qualified domain name, got: %v", err)
+		}
 	}
 }

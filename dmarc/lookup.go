@@ -43,7 +43,7 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 	if options != nil && options.LookupTXT != nil {
 		txts, err = options.LookupTXT("_dmarc." + domain)
 	} else {
-		txts, err = net.LookupTXT("_dmarc." + domain)
+		txts, err = lookupTXT("_dmarc." + domain)
 	}
 	if netErr, ok := err.(net.Error); ok && netErr.Temporary() {
 		return nil, tempFailError("TXT record unavailable: " + err.Error())
@@ -66,6 +66,15 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 	}
 
 	return nil, ErrNoPolicy
+}
+
+// lookupTXT looks up the TXT records of a fully-qualified domain name.
+//
+// The trailing dot prevents the resolver from also trying the name with the
+// suffixes of its search list. After a temporary failure for the name itself,
+// it would report the outcome for the last suffix, usually "not found".
+func lookupTXT(name string) ([]string, error) {
+	return net.LookupTXT(strings.TrimSuffix(name, ".") + ".")
 }
 
 func Parse(txt string) (*Record, error) {
