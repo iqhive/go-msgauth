@@ -120,12 +120,11 @@ func VerifyWithOptions(r io.Reader, options *VerifyOptions) ([]*Verification, er
 	}
 
 	// Scan header fields for signatures
+	index := newHeaderIndex(h)
 	var signatures []*signature
-	for i, kv := range h {
-		k, v := parseHeaderField(kv)
-		if asciiEqualFold(k, headerFieldName) {
-			signatures = append(signatures, &signature{i, v})
-		}
+	for _, i := range index[asciiToLower(headerFieldName)] {
+		_, v := parseHeaderField(h[i])
+		signatures = append(signatures, &signature{i, v})
 	}
 
 	tooManySignatures := false
@@ -137,14 +136,14 @@ func VerifyWithOptions(r io.Reader, options *VerifyOptions) ([]*Verification, er
 	var verifs []*Verification
 	if len(signatures) == 1 {
 		// If there is only one signature - just verify it.
-		v, err := verify(h, bufr, h[signatures[0].i], signatures[0].v, options)
+		v, err := verify(h, index, bufr, signatures[0], options)
 		if err != nil && !IsTempFail(err) && !IsPermFail(err) && !isFail(err) {
 			return nil, err
 		}
 		v.Err = err
 		verifs = []*Verification{v}
 	} else {
-		verifs, err = parallelVerify(bufr, h, signatures, options)
+		verifs, err = parallelVerify(bufr, h, index, signatures, options)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +155,7 @@ func VerifyWithOptions(r io.Reader, options *VerifyOptions) ([]*Verification, er
 	return verifs, nil
 }
 
-func parallelVerify(r io.Reader, h header, signatures []*signature, options *VerifyOptions) ([]*Verification, error) {
+func parallelVerify(r io.Reader, h header, index headerIndex, signatures []*signature, options *VerifyOptions) ([]*Verification, error) {
 	pipeWriters := make([]*io.PipeWriter, len(signatures))
 	// We can't pass pipeWriter to io.MultiWriter directly,
 	// we need a slice of io.Writer, but we also need *io.PipeWriter
@@ -175,7 +174,7 @@ func parallelVerify(r io.Reader, h header, signatures []*signature, options *Ver
 		pipeWriters[i] = pw
 
 		go func() {
-			v, err := verify(h, pr, h[sig.i], sig.v, options)
+			v, err := verify(h, index, pr, sig, options)
 
 			// Make sure we consume the whole reader, otherwise io.Copy on
 			// other side can block forever.
@@ -213,10 +212,10 @@ func parallelVerify(r io.Reader, h header, signatures []*signature, options *Ver
 	return verifications, nil
 }
 
-func verify(h header, r io.Reader, sigField, sigValue string, options *VerifyOptions) (*Verification, error) {
+func verify(h header, index headerIndex, r io.Reader, sigField *signature, options *VerifyOptions) (*Verification, error) {
 	verif := new(Verification)
 
-	params, err := parseHeaderParams(sigValue)
+	params, err := parseHeaderParams(sigField.v)
 	if err != nil {
 		return verif, permFailError("malformed signature tags: " + err.Error())
 	}
@@ -387,7 +386,7 @@ func verify(h header, r io.Reader, sigField, sigValue string, options *VerifyOpt
 
 	// Compute data hash
 	hasher.Reset()
-	picker := newHeaderPicker(h)
+	picker := &headerPicker{h: h, index: index, picked: make(map[string]int)}
 	for _, key := range headerKeys {
 		kv := picker.Pick(key)
 		if kv == "" {
@@ -402,7 +401,7 @@ func verify(h header, r io.Reader, sigField, sigValue string, options *VerifyOpt
 			return verif, err
 		}
 	}
-	canSigField := removeSignature(sigField)
+	canSigField := removeSignature(h[sigField.i])
 	canSigField = canonicalizers[headerCan].CanonicalizeHeader(canSigField)
 	canSigField = strings.TrimRight(canSigField, "\r\n")
 	if _, err := hasher.Write([]byte(canSigField)); err != nil {

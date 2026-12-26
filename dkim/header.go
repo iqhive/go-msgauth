@@ -167,36 +167,44 @@ func sortParams(params map[string]string) ([]string, string, bool) {
 	return keys, bvalue, bfound
 }
 
+// headerIndex contains the positions of the fields of a header, by lowercase
+// name.
+type headerIndex map[string][]int
+
+func newHeaderIndex(h header) headerIndex {
+	index := make(headerIndex)
+	for i, kv := range h {
+		k, _ := parseHeaderField(kv)
+		k = asciiToLower(k)
+		index[k] = append(index[k], i)
+	}
+	return index
+}
+
+// headerPicker selects the header fields listed in the h= tag.
 type headerPicker struct {
 	h      header
-	picked map[string]int
+	index  headerIndex    // can be shared between pickers
+	picked map[string]int // number of fields picked, by lowercase name
 }
 
 func newHeaderPicker(h header) *headerPicker {
 	return &headerPicker{
 		h:      h,
+		index:  newHeaderIndex(h),
 		picked: make(map[string]int),
 	}
 }
 
+// Pick returns the last header field with this name which hasn't been picked
+// yet, or an empty string if there is none left.
 func (p *headerPicker) Pick(key string) string {
 	key = asciiToLower(key)
 
-	at := p.picked[key]
-	for i := len(p.h) - 1; i >= 0; i-- {
-		kv := p.h[i]
-		k, _ := parseHeaderField(kv)
-
-		if !asciiEqualFold(k, key) {
-			continue
-		}
-
-		if at == 0 {
-			p.picked[key]++
-			return kv
-		}
-		at--
+	fields := p.index[key]
+	if p.picked[key] == len(fields) {
+		return ""
 	}
-
-	return ""
+	p.picked[key]++
+	return p.h[fields[len(fields)-p.picked[key]]]
 }

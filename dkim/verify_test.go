@@ -388,3 +388,10 @@ func TestVerify_addedCR(t *testing.T) {
 		}
 	}
 }
+
+func TestVerify_manyHeaderFields(t *testing.T) {
+	const n = 40000
+	sig := signRaw(t, "d=example.com; h=From"+strings.Repeat(":a", n), fromField)
+	msg := sig + strings.Repeat("b:\r\n", n) + mailString
+	expectFast(t, func() { expectVerified(t, msg, 1) })
+}
