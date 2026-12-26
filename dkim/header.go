@@ -100,6 +100,17 @@ func lowerFieldName(name string) string {
 	return string(b)
 }
 
+// isFieldName checks whether s is a valid header field name which can be listed
+// in the h= tag. RFC 5322 allows semicolons, but they would end the tag.
+func isFieldName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if ch := s[i]; ch <= ' ' || ch > '~' || ch == ':' || ch == ';' {
+			return false
+		}
+	}
+	return s != ""
+}
+
 func parseHeaderParams(s string) (map[string]string, error) {
 	pairs := strings.Split(s, ";")
 	params := make(map[string]string)

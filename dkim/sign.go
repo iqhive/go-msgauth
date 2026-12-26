@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ed25519"
 )
@@ -99,6 +100,10 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 	}
 	if options.Signer == nil {
 		return nil, fmt.Errorf("dkim: no signer specified")
+	}
+
+	if err := checkTagValues(options); err != nil {
+		return nil, err
 	}
 
 	headerCan := options.HeaderCanonicalization
@@ -278,6 +283,44 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 	}()
 
 	return s, nil
+}
+
+// checkTagValues checks the options which are copied to the signature. A line
+// break would inject header fields into the message, a semicolon would inject
+// tags into the signature. Non-ASCII values are allowed by RFC 8616 section 5.
+func checkTagValues(options *SignOptions) error {
+	if strings.ContainsFunc(options.Domain, breaksTag) {
+		return fmt.Errorf("dkim: invalid domain %q", options.Domain)
+	}
+	if strings.ContainsFunc(options.Selector, breaksTag) {
+		return fmt.Errorf("dkim: invalid selector %q", options.Selector)
+	}
+	for _, k := range options.HeaderKeys {
+		if !isFieldName(k) {
+			return fmt.Errorf("dkim: invalid header field name %q", k)
+		}
+	}
+	for _, method := range options.QueryMethods {
+		if strings.ContainsFunc(string(method), breaksTag) {
+			return fmt.Errorf("dkim: invalid query method %q", method)
+		}
+	}
+
+	if options.Identifier == "" {
+		return nil
+	}
+	domain, ok := identifierDomain(options.Identifier)
+	if !ok || strings.ContainsFunc(options.Identifier, breaksTag) {
+		return fmt.Errorf("dkim: invalid identifier %q", options.Identifier)
+	}
+	if !isSameOrSubdomain(domain, options.Domain) {
+		return fmt.Errorf("dkim: identifier %q doesn't belong to domain %q", options.Identifier, options.Domain)
+	}
+	return nil
+}
+
+func breaksTag(r rune) bool {
+	return r == ';' || unicode.IsControl(r)
 }
 
 // Write implements io.WriteCloser.
