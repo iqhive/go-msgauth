@@ -13,11 +13,16 @@ func main() {
 		log.Fatal(err)
 	}
 
+	verified := false
 	for _, v := range verifications {
 		if v.Err == nil {
+			verified = true
 			log.Printf("Valid signature for %v", v.Domain)
 		} else {
 			log.Printf("Invalid signature for %v: %v", v.Domain, v.Err)
 		}
+	}
+	if !verified {
+		log.Fatal("No valid signature")
 	}
 }
