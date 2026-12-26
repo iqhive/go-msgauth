@@ -416,6 +416,28 @@ func TestVerify_identifier(t *testing.T) {
 	}
 }
 
+func TestVerify_expiration(t *testing.T) {
+	for _, test := range []struct {
+		tags  string
+		valid bool
+	}{
+		{"t=424242; x=424243", true},
+		{"x=424243", true},
+		{"t=1; x=424241", false},
+		{"t=424300; x=424300", false},
+		{"t=424300; x=424299", false},
+	} {
+		sig := signRaw(t, "d=example.com; h=From; "+test.tags, fromField)
+		err := verifyWithRecord(t, sig+mailString, dnsPublicKey)[0].Err
+		if test.valid && err != nil {
+			t.Errorf("Expected %q to be valid, got: %v", test.tags, err)
+		}
+		if !test.valid && !IsPermFail(err) {
+			t.Errorf("Expected permfail for %q, got: %v", test.tags, err)
+		}
+	}
+}
+
 func signRelaxed(t *testing.T, msg string) string {
 	t.Helper()
 
