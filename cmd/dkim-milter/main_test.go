@@ -375,3 +375,23 @@ func TestSign(t *testing.T) {
 		})
 	}
 }
+
+// It must not be possible to replay a signed message with another author.
+func TestSign_addedFrom(t *testing.T) {
+	enableSigning(t, "example.org")
+	fields := newMTA(t).send(testFrom)
+	fields = append([]string{"From: The CEO <ceo@example.org>"}, fields...)
+
+	verifs, err := dkim.VerifyWithOptions(strings.NewReader(strings.Join(fields, "\r\n")+"\r\n\r\n"+testBody), &dkim.VerifyOptions{
+		LookupTXT: func(string) ([]string, error) {
+			pub := privateKey.Public().(ed25519.PublicKey)
+			return []string{"v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(pub)}, nil
+		},
+	})
+	if err != nil || len(verifs) != 1 {
+		t.Fatalf("Expected one verification, got: %v, %v", verifs, err)
+	}
+	if verifs[0].Err == nil {
+		t.Error("Expected signature to be broken by a second From field")
+	}
+}

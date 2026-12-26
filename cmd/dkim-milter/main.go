@@ -260,8 +260,10 @@ func (s *session) Headers(h textproto.MIMEHeader, m *milter.Modifier) (milter.Re
 			// The exact header isn't known: MTAs strip the space after the colon,
 			// and don't tell if there was none
 			HeaderCanonicalization: dkim.CanonicalizationRelaxed,
-			HeaderKeys:             s.signHeaderKeys,
-			QueryMethods:           []dkim.QueryMethod{dkim.QueryMethodDNSTXT},
+			// List From once more than there are fields: the signature becomes
+			// invalid if another author is added
+			HeaderKeys:   append([]string{"From"}, s.signHeaderKeys...),
+			QueryMethods: []dkim.QueryMethod{dkim.QueryMethodDNSTXT},
 		}
 
 		var err error
