@@ -353,6 +353,22 @@ func expectVerified(t *testing.T, msg string, n int) {
 
 const fromField = "From: Joe SixPack <joe@football.example.com>\r\n"
 
+func TestVerify_otherSignatureSigned(t *testing.T) {
+	inner := signRaw(t, "d=example.com; h=From", fromField)
+	// One DKIM-Signature field more than there are is listed, to prevent
+	// signatures from being added
+	outer := signRaw(t, "d=example.com; h=From:DKIM-Signature:DKIM-Signature", fromField, inner)
+
+	expectVerified(t, outer+inner+mailString, 2)
+	// Relays may insert fields in any order
+	expectVerified(t, inner+outer+mailString, 2)
+
+	verifs := verifyWithRecord(t, "DKIM-Signature: v=1\r\n"+outer+inner+mailString, dnsPublicKey)
+	if !isFail(verifs[1].Err) {
+		t.Errorf("Expected a signature added on top to break the one which forbids it, got: %v", verifs[1].Err)
+	}
+}
+
 func signRelaxed(t *testing.T, msg string) string {
 	t.Helper()
 

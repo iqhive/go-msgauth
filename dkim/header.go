@@ -182,16 +182,18 @@ func newHeaderIndex(h header) headerIndex {
 
 // headerPicker selects the header fields listed in the h= tag.
 type headerPicker struct {
-	h      header
-	index  headerIndex    // can be shared between pickers
-	picked map[string]int // number of fields picked, by lowercase name
+	h        header
+	index    headerIndex    // can be shared between pickers
+	excluded int            // position of a field which can't be picked, or -1
+	picked   map[string]int // number of fields visited, by lowercase name
 }
 
 func newHeaderPicker(h header) *headerPicker {
 	return &headerPicker{
-		h:      h,
-		index:  newHeaderIndex(h),
-		picked: make(map[string]int),
+		h:        h,
+		index:    newHeaderIndex(h),
+		excluded: -1,
+		picked:   make(map[string]int),
 	}
 }
 
@@ -201,9 +203,12 @@ func (p *headerPicker) Pick(key string) string {
 	key = lowerFieldName(key)
 
 	fields := p.index[key]
-	if p.picked[key] == len(fields) {
-		return ""
+	for p.picked[key] < len(fields) {
+		p.picked[key]++
+		i := fields[len(fields)-p.picked[key]]
+		if i != p.excluded {
+			return p.h[i]
+		}
 	}
-	p.picked[key]++
-	return p.h[fields[len(fields)-p.picked[key]]]
+	return ""
 }

@@ -386,7 +386,14 @@ func verify(h header, index headerIndex, r io.Reader, sigField *signature, optio
 
 	// Compute data hash
 	hasher.Reset()
-	picker := &headerPicker{h: h, index: index, picked: make(map[string]int)}
+	picker := &headerPicker{
+		h:     h,
+		index: index,
+		// A signature can't cover itself: if DKIM-Signature is listed in h=, it
+		// refers to the other signatures
+		excluded: sigField.i,
+		picked:   make(map[string]int),
+	}
 	for _, key := range headerKeys {
 		kv := picker.Pick(key)
 		if kv == "" {
