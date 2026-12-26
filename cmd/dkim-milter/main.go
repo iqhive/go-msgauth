@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -101,7 +102,8 @@ func (f *stringSliceFlag) Set(value string) error {
 type session struct {
 	milter.NoOpMilter
 
-	authResDelete []int
+	authResCount  int   // number of Authentication-Results fields so far
+	authResDelete []int // positions of the ones to delete, starting from 1
 	headerBuf     bytes.Buffer
 
 	signDomain     string
@@ -143,6 +145,14 @@ func (s *session) Header(name string, value string, m *milter.Modifier) (milter.
 				s.signDomain = domain
 				break
 			}
+		}
+	}
+
+	if strings.EqualFold(name, "Authentication-Results") {
+		// Delete any existing field with our identity
+		s.authResCount++
+		if shouldDeleteAuthRes(value) {
+			s.authResDelete = append(s.authResDelete, s.authResCount)
 		}
 	}
 
@@ -191,14 +201,6 @@ func (s *session) Headers(h textproto.MIMEHeader, m *milter.Modifier) (milter.Re
 	// Write final CRLF to begin message body
 	if _, err := s.headerBuf.WriteString("\r\n"); err != nil {
 		return nil, err
-	}
-
-	// Delete any existing Authentication-Results header field with our identity
-	fields := h["Authentication-Results"]
-	for i, field := range fields {
-		if shouldDeleteAuthRes(field) {
-			s.authResDelete = append(s.authResDelete, i)
-		}
 	}
 
 	// Sign if necessary
@@ -258,7 +260,8 @@ func (s *session) Body(m *milter.Modifier) (milter.Response, error) {
 		return nil, err
 	}
 
-	for _, index := range s.authResDelete {
+	// Deleting a field may change the position of the next ones
+	for _, index := range slices.Backward(s.authResDelete) {
 		if err := m.ChangeHeader(index, "Authentication-Results", ""); err != nil {
 			return nil, err
 		}
