@@ -430,7 +430,7 @@ func (s *session) Body(m *milter.Modifier) (milter.Response, error) {
 }
 
 func loadPrivateKey(path string) (crypto.Signer, error) {
-	b, err := ioutil.ReadFile(privateKeyPath)
+	b, err := ioutil.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -446,7 +446,11 @@ func loadPrivateKey(path string) (crypto.Signer, error) {
 		if err != nil {
 			return nil, err
 		}
-		return k.(crypto.Signer), nil
+		signer, ok := k.(crypto.Signer)
+		if !ok {
+			return nil, fmt.Errorf("private key can't be used to sign: %T", k)
+		}
+		return signer, nil
 	case "RSA PRIVATE KEY":
 		return x509.ParsePKCS1PrivateKey(block.Bytes)
 	case "EDDSA PRIVATE KEY":
@@ -457,6 +461,21 @@ func loadPrivateKey(path string) (crypto.Signer, error) {
 	default:
 		return nil, fmt.Errorf("unknown private key type: '%v'", block.Type)
 	}
+}
+
+// checkSigning checks the selector and private key, so that mistakes don't only
+// show up when messages are signed.
+func checkSigning(selector string, privateKey crypto.Signer) error {
+	signer, err := dkim.NewSigner(&dkim.SignOptions{
+		Domain:   "localhost",
+		Selector: selector,
+		Signer:   privateKey,
+	})
+	if err != nil {
+		return err
+	}
+	signer.Close() // fails since there is no message
+	return nil
 }
 
 func main() {
@@ -486,6 +505,9 @@ func main() {
 		privateKey, err = loadPrivateKey(privateKeyPath)
 		if err != nil {
 			log.Fatalf("Failed to load private key from '%v': %v", privateKeyPath, err)
+		}
+		if err := checkSigning(selector, privateKey); err != nil {
+			log.Fatalf("Invalid selector or private key: %v", err)
 		}
 	}
 
