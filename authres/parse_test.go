@@ -156,3 +156,16 @@ func TestParse_invalid(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_senderIDSeveralHeaders(t *testing.T) {
+	want := &SenderIDResult{Value: ResultPass, HeaderKey: "from", HeaderValue: "example.org"}
+	for range 100 {
+		_, results, err := Parse("example.com; sender-id=pass header.sender=example.net header.from=example.org")
+		if err != nil {
+			t.Fatalf("Expected no error when parsing header, got: %v", err)
+		}
+		if !reflect.DeepEqual(results, []Result{want}) {
+			t.Fatalf("Expected result to always be %v, but got %v", want, results[0])
+		}
+	}
+}
