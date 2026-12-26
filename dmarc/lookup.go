@@ -88,92 +88,50 @@ func isTempLookupError(err error) bool {
 	return ok && netErr.Temporary()
 }
 
+// Parse parses a DMARC record.
+//
+// As recommended by RFC 7489 section 6.3, syntax errors are ignored, except in
+// the version and in the policies: a mistake in e.g. the reporting options must
+// not disable the policy.
 func Parse(txt string) (*Record, error) {
 	if !hasSupportedVersion(txt) {
 		return nil, errUnsupportedVersion
 	}
 
-	params, err := parseParams(txt)
-	if err != nil {
-		return nil, err
-	}
-
+	params := parseParams(txt)
 	rec := new(Record)
 
 	p, ok := params["p"]
 	if !ok {
 		return nil, errors.New("dmarc: record is missing a 'p' parameter")
 	}
+	var err error
 	rec.Policy, err = parsePolicy(p, "p")
 	if err != nil {
 		return nil, err
 	}
 
-	rec.DKIMAlignment = AlignmentRelaxed
-	if adkim, ok := params["adkim"]; ok {
-		rec.DKIMAlignment, err = parseAlignmentMode(adkim, "adkim")
-		if err != nil {
-			return nil, err
+	rec.DKIMAlignment = parseAlignmentMode(params["adkim"])
+	rec.SPFAlignment = parseAlignmentMode(params["aspf"])
+	rec.FailureOptions = parseFailureOptions(params["fo"])
+
+	if pct, err := strconv.Atoi(params["pct"]); err == nil && pct >= 0 && pct <= 100 {
+		rec.Percent = &pct
+	}
+
+	for f := range strings.SplitSeq(params["rf"], ":") {
+		if ReportFormat(strings.TrimSpace(f)) == ReportFormatAFRF {
+			rec.ReportFormat = append(rec.ReportFormat, ReportFormatAFRF)
 		}
 	}
 
-	rec.SPFAlignment = AlignmentRelaxed
-	if aspf, ok := params["aspf"]; ok {
-		rec.SPFAlignment, err = parseAlignmentMode(aspf, "aspf")
-		if err != nil {
-			return nil, err
-		}
+	// The interval is a 32-bit integer
+	if ri, err := strconv.ParseUint(params["ri"], 10, 32); err == nil {
+		rec.ReportInterval = time.Duration(ri) * time.Second
 	}
 
-	if fo, ok := params["fo"]; ok {
-		rec.FailureOptions, err = parseFailureOptions(fo)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if pct, ok := params["pct"]; ok {
-		i, err := strconv.Atoi(pct)
-		if err != nil {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'pct': %v", err)
-		}
-		if i < 0 || i > 100 {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'pct': value %v out of bounds", i)
-		}
-		rec.Percent = &i
-	}
-
-	if rf, ok := params["rf"]; ok {
-		l := strings.Split(rf, ":")
-		rec.ReportFormat = make([]ReportFormat, len(l))
-		for i, f := range l {
-			switch f {
-			case "afrf":
-				rec.ReportFormat[i] = ReportFormat(f)
-			default:
-				return nil, errors.New("dmarc: invalid parameter 'rf'")
-			}
-		}
-	}
-
-	if ri, ok := params["ri"]; ok {
-		i, err := strconv.Atoi(ri)
-		if err != nil {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'ri': %v", err)
-		}
-		if i <= 0 {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'ri': negative or zero duration")
-		}
-		rec.ReportInterval = time.Duration(i) * time.Second
-	}
-
-	if rua, ok := params["rua"]; ok {
-		rec.ReportURIAggregate = parseURIList(rua)
-	}
-
-	if ruf, ok := params["ruf"]; ok {
-		rec.ReportURIFailure = parseURIList(ruf)
-	}
+	rec.ReportURIAggregate = parseURIList(params["rua"])
+	rec.ReportURIFailure = parseURIList(params["ruf"])
 
 	if sp, ok := params["sp"]; ok {
 		rec.SubdomainPolicy, err = parsePolicy(sp, "sp")
@@ -193,21 +151,15 @@ func hasSupportedVersion(txt string) bool {
 	return strings.EqualFold(strings.TrimRight(k, " \t"), "v") && strings.TrimSpace(v) == "DMARC1"
 }
 
-func parseParams(s string) (map[string]string, error) {
-	pairs := strings.Split(s, ";")
+func parseParams(s string) map[string]string {
 	params := make(map[string]string)
-	for _, s := range pairs {
-		kv := strings.SplitN(s, "=", 2)
-		if len(kv) != 2 {
-			if strings.TrimSpace(s) == "" {
-				continue
-			}
-			return params, errors.New("dmarc: malformed params")
+	for pair := range strings.SplitSeq(s, ";") {
+		k, v, ok := strings.Cut(pair, "=")
+		if ok {
+			params[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
-
-		params[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
 	}
-	return params, nil
+	return params
 }
 
 func parsePolicy(s, param string) (Policy, error) {
@@ -219,19 +171,16 @@ func parsePolicy(s, param string) (Policy, error) {
 	}
 }
 
-func parseAlignmentMode(s, param string) (AlignmentMode, error) {
-	switch s {
-	case "r", "s":
-		return AlignmentMode(s), nil
-	default:
-		return "", fmt.Errorf("dmarc: invalid alignment mode for parameter '%v'", param)
+func parseAlignmentMode(s string) AlignmentMode {
+	if AlignmentMode(s) == AlignmentStrict {
+		return AlignmentStrict
 	}
+	return AlignmentRelaxed
 }
 
-func parseFailureOptions(s string) (FailureOptions, error) {
-	l := strings.Split(s, ":")
+func parseFailureOptions(s string) FailureOptions {
 	var opts FailureOptions
-	for _, o := range l {
+	for o := range strings.SplitSeq(s, ":") {
 		switch strings.TrimSpace(o) {
 		case "0":
 			opts |= FailureAll
@@ -241,17 +190,17 @@ func parseFailureOptions(s string) (FailureOptions, error) {
 			opts |= FailureDKIM
 		case "s":
 			opts |= FailureSPF
-		default:
-			return 0, errors.New("dmarc: invalid failure option in parameter 'fo'")
 		}
 	}
-	return opts, nil
+	return opts
 }
 
 func parseURIList(s string) []string {
-	l := strings.Split(s, ",")
-	for i, u := range l {
-		l[i] = strings.TrimSpace(u)
+	var l []string
+	for u := range strings.SplitSeq(s, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			l = append(l, u)
+		}
 	}
 	return l
 }
