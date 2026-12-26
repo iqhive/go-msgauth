@@ -72,6 +72,34 @@ func expectRecord(t *testing.T, txt string, want Record) {
 	}
 }
 
+func TestParse_whitespace(t *testing.T) {
+	expectRecord(t, "v = DMARC1 ; p = reject ; fo = 1 : d ; rf = afrf : x", Record{
+		FailureOptions: FailureAny | FailureDKIM,
+		Policy:         PolicyReject,
+		ReportFormat:   []ReportFormat{ReportFormatAFRF},
+	})
+}
+
+// A mistake in an optional tag must not disable the policy.
+func TestParse_syntaxErrors(t *testing.T) {
+	for _, tag := range []string{
+		"adkim=x", "adkim=", "aspf=strict", "fo=x", "fo=",
+		"pct=101", "pct=-1", "pct=50%", "pct=", "rf=iodef", "rf=",
+		"ri=0", "ri=-1", "ri=1d", "ri=", "ri=4294967296", "ri=99999999999",
+		"rua=", "ruf=,", "garbage", "=garbage", " ",
+	} {
+		expectRecord(t, "v=DMARC1; p=reject; "+tag, Record{Policy: PolicyReject})
+	}
+
+	expectRecord(t, "v=DMARC1; p=reject; fo=1:x:d; rf=iodef:afrf; ri=4294967295; rua=,mailto:a@example.org,,", Record{
+		FailureOptions:     FailureAny | FailureDKIM,
+		Policy:             PolicyReject,
+		ReportFormat:       []ReportFormat{ReportFormatAFRF},
+		ReportInterval:     4294967295 * time.Second,
+		ReportURIAggregate: []string{"mailto:a@example.org"},
+	})
+}
+
 func TestParse_invalid(t *testing.T) {
 	for _, txt := range []string{
 		"",
