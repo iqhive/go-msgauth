@@ -413,8 +413,14 @@ func (p *parser) readResult() (Result, error) {
 	if !hasValue && (method == "" || method == "none") {
 		return nil, nil
 	}
-	if !hasValue || method == "" {
+	name, version, _ := strings.Cut(method, "/")
+	if !hasValue || name == "" {
 		return nil, errors.New("msgauth: malformed authentication method and value")
+	}
+	// Version 1 is the default. Results of other versions may have a different
+	// meaning, so the version is kept in the method.
+	if version == "1" {
+		method = name
 	}
 	return newResult(method, ResultValue(strings.ToLower(value)), params)
 }
