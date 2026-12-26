@@ -1,6 +1,11 @@
 package dkim
 
 import (
+	"bytes"
+	"crypto"
+	cryptorand "crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -292,5 +297,94 @@ func TestVerify_tooManySignatures(t *testing.T) {
 	}
 	if len(verifs) != options.MaxVerifications {
 		t.Fatalf("Expected %v verifications, got %v", options.MaxVerifications, len(verifs))
+	}
+}
+
+const mailBodyHash = "2jUSOH9NhtVGCQWNr9BrIAPreKQjO6Sn7XIkfJVOzv8="
+
+// signRaw builds a DKIM-Signature field with arbitrary tags, using the simple
+// header canonicalization. Hashing is done independently from the package.
+func signRaw(t *testing.T, tags string, signedFields ...string) string {
+	t.Helper()
+
+	field := "DKIM-Signature: v=1; a=rsa-sha256; s=brisbane; bh=" + mailBodyHash + "; " + tags + "; b="
+	hashed := sha256.Sum256([]byte(strings.Join(signedFields, "") + field))
+	sig, err := testPrivateKey.Sign(cryptorand.Reader, hashed[:], crypto.SHA256)
+	if err != nil {
+		t.Fatalf("Expected no error while signing, got: %v", err)
+	}
+	return field + base64.StdEncoding.EncodeToString(sig) + "\r\n"
+}
+
+// verifyWithLookup verifies all signatures with a custom public key lookup.
+func verifyWithLookup(t *testing.T, msg string, lookup func(string) ([]string, error)) []*Verification {
+	t.Helper()
+
+	queryMethods[QueryMethodDNSTXT] = queryDNSTXT
+	defer func() { queryMethods[QueryMethodDNSTXT] = queryTest }()
+
+	verifs, err := VerifyWithOptions(strings.NewReader(msg), &VerifyOptions{LookupTXT: lookup})
+	if err != nil {
+		t.Fatalf("Expected no error while verifying, got: %v", err)
+	}
+	return verifs
+}
+
+func verifyWithRecord(t *testing.T, msg, record string) []*Verification {
+	t.Helper()
+	return verifyWithLookup(t, msg, func(string) ([]string, error) {
+		return []string{record}, nil
+	})
+}
+
+func expectVerified(t *testing.T, msg string, n int) {
+	t.Helper()
+
+	verifs := verifyWithRecord(t, msg, dnsPublicKey)
+	if len(verifs) != n {
+		t.Fatalf("Expected %v verifications, got %v", n, len(verifs))
+	}
+	for i, v := range verifs {
+		if v.Err != nil {
+			t.Errorf("Expected signature %v to be valid, got: %v", i, v.Err)
+		}
+	}
+}
+
+const fromField = "From: Joe SixPack <joe@football.example.com>\r\n"
+
+func signRelaxed(t *testing.T, msg string) string {
+	t.Helper()
+
+	var b bytes.Buffer
+	err := Sign(&b, strings.NewReader(msg), &SignOptions{
+		Domain:                 "example.org",
+		Selector:               "brisbane",
+		Signer:                 testPrivateKey,
+		HeaderCanonicalization: CanonicalizationRelaxed,
+		BodyCanonicalization:   CanonicalizationRelaxed,
+	})
+	if err != nil {
+		t.Fatalf("Expected no error while signing mail, got: %v", err)
+	}
+	signed := b.String()
+	expectVerified(t, signed, 1)
+	return signed
+}
+
+// Some software takes a lone CR for a line break, so it must not be ignored.
+func TestVerify_addedCR(t *testing.T) {
+	for _, test := range []struct {
+		name, msg, altered string
+	}{
+		{"lone CR at the end of the body", "\r\nHi.\r\n", "\r\nHi.\r\n\r"},
+		{"whitespace before a lone CR", "\r\na\rb\r\n", "\r\na \t\rb\r\n"},
+		{"lone CR instead of a space in the header", "Subject: a b\r\n\r\nHi.\r\n", "Subject: a\rb\r\n\r\nHi.\r\n"},
+	} {
+		signed := signRelaxed(t, fromField+test.msg)
+		altered := strings.TrimSuffix(signed, test.msg) + test.altered
+		if err := verifyWithRecord(t, altered, dnsPublicKey)[0].Err; !isFail(err) {
+			t.Errorf("Expected signature to be broken by a %v, got: %v", test.name, err)
+		}
 	}
 }
