@@ -67,3 +67,17 @@ func TestRead(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerate_existingFile(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "dkim.priv")
+	if err := os.WriteFile(filename, []byte("precious"), 0644); err != nil {
+		t.Fatalf("Failed to write file: %v", err)
+	}
+
+	if _, _, err := keygen(t, "-t", "ed25519", "-f", filename); err == nil {
+		t.Error("Expected an error when the file already exists")
+	}
+	if b, err := os.ReadFile(filename); err != nil || string(b) != "precious" {
+		t.Errorf("Expected existing file to be left alone, got: %q, %v", b, err)
+	}
+}
