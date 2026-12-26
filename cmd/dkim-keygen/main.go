@@ -27,7 +27,6 @@ func init() {
 	flag.IntVar(&nBits, "b", 3072, "number of bits in the key (only for RSA)")
 	flag.StringVar(&filename, "f", "dkim.priv", "private key filename")
 	flag.BoolVar(&readPriv, "y", false, "read private key and print public key")
-	flag.Parse()
 }
 
 type privateKey interface {
@@ -35,6 +34,8 @@ type privateKey interface {
 }
 
 func main() {
+	flag.Parse()
+
 	var privKey privateKey
 	if readPriv {
 		privKey = readPrivKey()
@@ -69,7 +70,7 @@ func genPrivKey() privateKey {
 func readPrivKey() privateKey {
 	b, err := os.ReadFile(filename)
 	if err != nil {
-		log.Fatalf("Failed to read public key file: %v", err)
+		log.Fatalf("Failed to read private key file: %v", err)
 	}
 
 	block, _ := pem.Decode(b)
@@ -85,7 +86,11 @@ func readPrivKey() privateKey {
 	}
 
 	log.Printf("Private key read from %q", filename)
-	return privKey.(privateKey)
+	signer, ok := privKey.(crypto.Signer)
+	if !ok {
+		log.Fatalf("Unsupported private key type %T", privKey)
+	}
+	return signer
 }
 
 func writePrivKey(privKey privateKey) {
@@ -94,7 +99,9 @@ func writePrivKey(privKey privateKey) {
 		log.Fatalf("Failed to marshal private key: %v", err)
 	}
 
-	f, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	// Never overwrite a file: an existing key would be lost, and the permissions
+	// of the file might allow others to read the new key
+	f, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		log.Fatalf("Failed to create key file: %v", err)
 	}
@@ -114,7 +121,10 @@ func writePrivKey(privKey privateKey) {
 }
 
 func printPubKey(pubKey crypto.PublicKey) {
-	var pubBytes []byte
+	var (
+		keyType  string
+		pubBytes []byte
+	)
 	switch pubKey := pubKey.(type) {
 	case *rsa.PublicKey:
 		// RFC 6376 is inconsistent about whether RSA public keys should
@@ -123,15 +133,17 @@ func printPubKey(pubKey crypto.PublicKey) {
 		// proposes allowing both.  We use SubjectPublicKeyInfo for
 		// consistency with other implementations including opendkim,
 		// Gmail, and Fastmail.
+		keyType = "rsa"
 		var err error
 		pubBytes, err = x509.MarshalPKIXPublicKey(pubKey)
 		if err != nil {
 			log.Fatalf("Failed to marshal public key: %v", err)
 		}
 	case ed25519.PublicKey:
+		keyType = "ed25519"
 		pubBytes = pubKey
 	default:
-		panic("unreachable")
+		log.Fatalf("Unsupported public key type %T", pubKey)
 	}
 
 	params := []string{

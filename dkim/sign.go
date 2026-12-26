@@ -9,9 +9,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ed25519"
 )
@@ -56,7 +58,8 @@ type SignOptions struct {
 	BodyCanonicalization   Canonicalization
 
 	// A list of header fields to include in the signature. If nil, all headers
-	// will be included. If not nil, "From" MUST be in the list.
+	// will be included, except malformed ones. If not nil, "From" MUST be in the
+	// list.
 	//
 	// See RFC 6376 section 5.4.1 for recommended header fields.
 	HeaderKeys []string
@@ -101,6 +104,17 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 		return nil, fmt.Errorf("dkim: no signer specified")
 	}
 
+	// The options are used until the signer is closed, the caller may change
+	// them in the meantime
+	optionsCopy := *options
+	optionsCopy.HeaderKeys = slices.Clone(options.HeaderKeys)
+	optionsCopy.QueryMethods = slices.Clone(options.QueryMethods)
+	options = &optionsCopy
+
+	if err := checkTagValues(options); err != nil {
+		return nil, err
+	}
+
 	headerCan := options.HeaderCanonicalization
 	if headerCan == "" {
 		headerCan = CanonicalizationSimple
@@ -118,8 +132,12 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 	}
 
 	var keyAlgo string
-	switch options.Signer.Public().(type) {
+	switch pub := options.Signer.Public().(type) {
 	case *rsa.PublicKey:
+		// RFC 8301 section 3.2: signers MUST use RSA keys of at least 1024 bits
+		if pub.N.BitLen() < 1024 {
+			return nil, fmt.Errorf("dkim: key is too short: want 1024 bits, has %v bits", pub.N.BitLen())
+		}
 		keyAlgo = "rsa"
 	case ed25519.PublicKey:
 		keyAlgo = "ed25519"
@@ -203,14 +221,9 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 			//"z": "", // TODO
 		}
 
-		var headerKeys []string
-		if options.HeaderKeys != nil {
-			headerKeys = options.HeaderKeys
-		} else {
-			for _, kv := range h {
-				k, _ := parseHeaderField(kv)
-				headerKeys = append(headerKeys, k)
-			}
+		headerKeys := options.HeaderKeys
+		if headerKeys == nil {
+			headerKeys = allHeaderKeys(h)
 		}
 		params["h"] = formatTagList(headerKeys)
 
@@ -218,7 +231,7 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 			params["i"] = options.Identifier
 		}
 
-		if options.QueryMethods != nil {
+		if len(options.QueryMethods) > 0 {
 			methods := make([]string, len(options.QueryMethods))
 			for i, method := range options.QueryMethods {
 				methods[i] = string(method)
@@ -278,6 +291,63 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 	}()
 
 	return s, nil
+}
+
+// checkTagValues checks the options which are copied to the signature. A line
+// break would inject header fields into the message, a semicolon would inject
+// tags into the signature. Non-ASCII values are allowed by RFC 8616 section 5.
+func checkTagValues(options *SignOptions) error {
+	if strings.ContainsFunc(options.Domain, breaksTag) {
+		return fmt.Errorf("dkim: invalid domain %q", options.Domain)
+	}
+	if strings.ContainsFunc(options.Selector, breaksTag) {
+		return fmt.Errorf("dkim: invalid selector %q", options.Selector)
+	}
+	for _, k := range options.HeaderKeys {
+		if !isFieldName(k) {
+			return fmt.Errorf("dkim: invalid header field name %q", k)
+		}
+	}
+	for _, method := range options.QueryMethods {
+		if strings.ContainsFunc(string(method), breaksTag) {
+			return fmt.Errorf("dkim: invalid query method %q", method)
+		}
+	}
+
+	if options.Identifier == "" {
+		return nil
+	}
+	domain, ok := identifierDomain(options.Identifier)
+	if !ok || strings.ContainsFunc(options.Identifier, breaksTag) {
+		return fmt.Errorf("dkim: invalid identifier %q", options.Identifier)
+	}
+	if !isSameOrSubdomain(domain, options.Domain) {
+		return fmt.Errorf("dkim: identifier %q doesn't belong to domain %q", options.Identifier, options.Domain)
+	}
+	return nil
+}
+
+func breaksTag(r rune) bool {
+	return r == ';' || unicode.IsControl(r)
+}
+
+// allHeaderKeys returns the names of all header fields. From is always
+// included since it must be signed, even when it's missing.
+func allHeaderKeys(h header) []string {
+	var keys []string
+	hasFrom := false
+	for _, kv := range h {
+		k, _ := parseHeaderField(kv)
+		if !isFieldName(k) {
+			continue
+		}
+		keys = append(keys, k)
+		hasFrom = hasFrom || strings.EqualFold(k, "From")
+	}
+	if !hasFrom {
+		keys = append(keys, "From")
+	}
+	return keys
 }
 
 // Write implements io.WriteCloser.

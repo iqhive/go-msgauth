@@ -4,7 +4,6 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -71,13 +70,14 @@ var queryMethods = map[QueryMethod]queryFunc{
 
 func queryDNSTXT(domain, selector string, txtLookup txtLookupFunc) (*queryResult, error) {
 	if txtLookup == nil {
-		txtLookup = net.LookupTXT
+		txtLookup = lookupTXT
 	}
 
 	txts, err := txtLookup(selector + "._domainkey." + domain)
-	if netErr, ok := err.(net.Error); ok && netErr.Temporary() {
-		return nil, tempFailError("key unavailable: " + err.Error())
-	} else if err != nil {
+	if err != nil {
+		if isTempLookupError(err) {
+			return nil, tempFailError("key unavailable: " + err.Error())
+		}
 		return nil, permFailError("no key for signature: " + err.Error())
 	}
 
@@ -95,6 +95,25 @@ func queryDNSTXT(domain, selector string, txtLookup txtLookupFunc) (*queryResult
 	default:
 		return nil, permFailError("multiple TXT records found for key")
 	}
+}
+
+// lookupTXT looks up the TXT records of a fully-qualified domain name.
+//
+// The trailing dot prevents the resolver from also trying the name with the
+// suffixes of its search list. After a temporary failure for the name itself,
+// it would report the outcome for the last suffix, usually "not found".
+func lookupTXT(name string) ([]string, error) {
+	return net.LookupTXT(strings.TrimSuffix(name, ".") + ".")
+}
+
+// isTempLookupError returns true if a DNS lookup failed for another reason than
+// a missing record.
+func isTempLookupError(err error) bool {
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok {
+		return !dnsErr.IsNotFound
+	}
+	netErr, ok := errors.AsType[net.Error](err)
+	return ok && netErr.Temporary()
 }
 
 // maxRSAKeyBits caps RSA moduli from DKIM key records. RFC 8301 section 3.2
@@ -121,8 +140,7 @@ func parsePublicKey(s string) (*queryResult, error) {
 	if p == "" {
 		return nil, permFailError("key revoked")
 	}
-	p = strings.ReplaceAll(p, " ", "")
-	b, err := base64.StdEncoding.DecodeString(p)
+	b, err := decodeBase64String(p)
 	if err != nil {
 		return nil, permFailError("key syntax error: " + err.Error())
 	}
