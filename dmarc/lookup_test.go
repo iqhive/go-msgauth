@@ -72,6 +72,65 @@ func expectRecord(t *testing.T, txt string, want Record) {
 	}
 }
 
+func TestParse_invalid(t *testing.T) {
+	for _, txt := range []string{
+		"",
+		"v=DMARC1",
+		"v=DMARC1; p=",
+		"v=DMARC1; p=foo",
+		"v=DMARC1; p=reject; sp=foo",
+		"v=DMARC2; p=reject",
+		"v=dmarc1; p=reject",
+		"p=reject",
+		"p=reject; v=DMARC1",
+	} {
+		if rec, err := Parse(txt); err == nil {
+			t.Errorf("Expected an error when parsing %q, got: %+v", txt, rec)
+		}
+	}
+}
+
+func lookupRecords(txts ...string) *LookupOptions {
+	return &LookupOptions{
+		LookupTXT: func(domain string) ([]string, error) {
+			if domain != "_dmarc.example.org" {
+				return nil, fmt.Errorf("unexpected domain %q", domain)
+			}
+			return txts, nil
+		},
+	}
+}
+
+func TestLookup(t *testing.T) {
+	const reject = "v=DMARC1; p=reject"
+
+	for _, txts := range [][]string{
+		{reject},
+		{"v=spf1 -all", "garbage", "v=DMARC2; p=none", "v=DMARC10; p=none", reject},
+		{"v = DMARC1; p=reject"},
+	} {
+		rec, err := LookupWithOptions("example.org", lookupRecords(txts...))
+		if err != nil {
+			t.Errorf("Expected no error for records %q, got: %v", txts, err)
+		} else if rec.Policy != PolicyReject {
+			t.Errorf("Expected policy for records %q to be %q, but got %q", txts, PolicyReject, rec.Policy)
+		}
+	}
+
+	for _, txts := range [][]string{
+		{},
+		{"v=spf1 -all"},
+		{reject, "v=DMARC1; p=none"},
+		{"v=DMARC1; p=none", reject},
+		{reject, "v=DMARC1; p=foo"},
+	} {
+		rec, err := LookupWithOptions("example.org", lookupRecords(txts...))
+		if err != ErrNoPolicy {
+			t.Errorf("Expected no policy for records %q, got: %+v, %v", txts, rec, err)
+		}
+	}
+}
+
 func TestLookup_error(t *testing.T) {
 	timeout := &net.DNSError{Err: "i/o timeout", Name: "example.org", IsTimeout: true}
 	refused := &net.DNSError{Err: "server misbehaving", Name: "example.org"}
