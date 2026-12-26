@@ -178,6 +178,7 @@ func TestVerify_deleteAuthRes(t *testing.T) {
 		"Authentication-Results: mx.example.com(a); dkim=pass header.d=example.org",
 		"Authentication-Results: (a) mx.example.com 1; spf=pass; dkim (b) = pass header.d=example.org",
 		"Authentication-Results:mx.example.com;\r\n\tdkim/1=pass header.d=example.org",
+		"Authentication-Results: mx.example.com; dkim/2=pass header.d=example.org",
 		"Authentication-Results: mx.example.com; dkim=pass (malformed",
 	} {
 		m := newMTA(t)

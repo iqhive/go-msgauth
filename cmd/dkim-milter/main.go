@@ -183,9 +183,15 @@ func shouldDeleteAuthRes(field string) bool {
 	}
 
 	for _, res := range results {
-		if _, ok := res.(*authres.DKIMResult); ok {
-			// Delete existing DKIM Authentication-Results fields
+		// Delete existing DKIM Authentication-Results fields
+		switch res := res.(type) {
+		case *authres.DKIMResult:
 			return true
+		case *authres.GenericResult:
+			// Other implementations might ignore the version
+			if strings.HasPrefix(res.Method, "dkim/") {
+				return true
+			}
 		}
 	}
 
