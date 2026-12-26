@@ -43,8 +43,12 @@ func (c *relaxedCanonicalizer) CanonicalizeHeader(s string) string {
 	}
 
 	k = strings.Trim(asciiToLower(k), wsp)
+	// Only a CRLF is part of the folding. A lone CR isn't whitespace: treating
+	// it as such would allow to replace a signed space with a CR, which some
+	// software takes for a line break.
+	v = strings.ReplaceAll(v, crlf, "")
 	v = strings.Join(strings.FieldsFunc(v, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\n' || r == '\r'
+		return r == ' ' || r == '\t'
 	}), " ")
 	return k + ":" + v + crlf
 }

@@ -111,6 +111,10 @@ var relaxedCanonicalizerHeaderTests = []struct {
 		"Subject\u00a0: foo\r\n",
 		"subject\u00a0:foo\r\n",
 	},
+	{
+		"Subject: Your\rName \r \r\n",
+		"subject:Your\rName \r\r\n",
+	},
 }
 
 func TestRelaxedCanonicalizer_CanonicalizeHeader(t *testing.T) {
