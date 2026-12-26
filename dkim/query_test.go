@@ -1,12 +1,15 @@
 package dkim
 
 import (
+	"context"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"strings"
 	"testing"
 )
@@ -124,4 +127,29 @@ func TestParsePublicKey_oversizedRSAKey(t *testing.T) {
 	if !strings.Contains(err.Error(), "too long") {
 		t.Errorf("Expected error to mention too long, got: %v", err)
 	}
+}
+
+// Without a trailing dot, the resolver also tries the suffixes of its search
+// list, and reports the outcome of the last one.
+func TestQueryDNSTXT_fullyQualified(t *testing.T) {
+	defaultResolver := net.DefaultResolver
+	defer func() { net.DefaultResolver = defaultResolver }()
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return nil, errors.New("no network in tests")
+		},
+	}
+
+	_, err := queryDNSTXT("example.com", "brisbane", nil)
+	if err == nil || !strings.Contains(err.Error(), "lookup brisbane._domainkey.example.com. ") {
+		t.Errorf("Expected a lookup with a fully-qualified domain name, got: %v", err)
+	}
+
+	queryDNSTXT("example.com", "brisbane", func(name string) ([]string, error) {
+		if name != "brisbane._domainkey.example.com" {
+			t.Errorf("Expected custom lookup functions to get the bare name, got: %v", name)
+		}
+		return nil, nil
+	})
 }
