@@ -90,6 +90,17 @@ var parseTests = []msgauthTest{
 			&DKIMResult{Value: ResultPass, Identifier: "@example.org"},
 		},
 	},
+	// Only version 1 of methods is known
+	{
+		value: "example.com;" +
+			" dkim/1=pass header.d=example.org;" +
+			" dkim/2=pass header.d=example.org",
+		identifier: "example.com",
+		results: []Result{
+			&DKIMResult{Value: ResultPass, Domain: "example.org"},
+			&GenericResult{Method: "dkim/2", Value: ResultPass, Params: map[string]string{"header.d": "example.org"}},
+		},
+	},
 }
 
 func TestParse(t *testing.T) {
@@ -129,6 +140,8 @@ func TestParse_invalid(t *testing.T) {
 		"example.com 1 2; none",
 		"example.com; dkim",
 		"example.com; =pass",
+		"example.com; /1=pass",
+		"example.com; /1/1=pass",
 		`"example.com; dkim=pass`,
 		"example.com (a; dkim=pass",
 		`example.com; dkim=pass reason="a; spf=pass`,
