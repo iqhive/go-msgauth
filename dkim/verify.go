@@ -233,9 +233,11 @@ func verify(h header, index headerIndex, r io.Reader, sigField *signature, optio
 
 	if i, ok := params["i"]; ok {
 		verif.Identifier = stripWhitespace(i)
-		ident := asciiToLower(verif.Identifier)
-		domain := asciiToLower(verif.Domain)
-		if !strings.HasSuffix(ident, "@"+domain) && !strings.HasSuffix(ident, "."+domain) {
+		identDomain, ok := identifierDomain(verif.Identifier)
+		if !ok {
+			return verif, permFailError("malformed identifier")
+		}
+		if !isSameOrSubdomain(identDomain, verif.Domain) {
 			return verif, permFailError("domain mismatch")
 		}
 	} else {
@@ -421,6 +423,21 @@ func verify(h header, index headerIndex, r io.Reader, sigField *signature, optio
 	}
 
 	return verif, nil
+}
+
+// identifierDomain returns the domain part of an i= tag.
+func identifierDomain(ident string) (domain string, ok bool) {
+	at := strings.LastIndexByte(ident, '@')
+	if at < 0 {
+		return "", false
+	}
+	return ident[at+1:], true
+}
+
+func isSameOrSubdomain(s, domain string) bool {
+	s = asciiToLower(s)
+	domain = asciiToLower(domain)
+	return s == domain || strings.HasSuffix(s, "."+domain)
 }
 
 func parseTagList(s string) []string {

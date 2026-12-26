@@ -381,6 +381,37 @@ func TestVerify_otherSignatureSigned(t *testing.T) {
 	}
 }
 
+func TestVerify_identifier(t *testing.T) {
+	for _, test := range []struct {
+		identifier, record string
+		valid              bool
+	}{
+		{"@example.com", dnsPublicKey, true},
+		{"joe@Example.com", dnsPublicKey, true},
+		{"joe@football.example.com", dnsPublicKey, true},
+		{`"a@evil.org"@example.com`, dnsPublicKey, true},
+		{"joe@badexample.com", dnsPublicKey, false},
+		{"example.com", dnsPublicKey, false},
+		{"football.example.com", dnsPublicKey, false},
+		{"evil.org/.example.com", dnsPublicKey, false},
+	} {
+		sig := signRaw(t, "d=example.com; h=From; i="+test.identifier, fromField)
+		err := verifyWithRecord(t, sig+mailString, test.record)[0].Err
+		if test.valid && err != nil {
+			t.Errorf("Expected i=%v to be valid with key %q, got: %v", test.identifier, test.record, err)
+		}
+		if !test.valid && !IsPermFail(err) {
+			t.Errorf("Expected permfail for i=%v with key %q, got: %v", test.identifier, test.record, err)
+		}
+	}
+
+	// Only the case of ASCII letters is ignored: KELVIN SIGN isn't a "k"
+	sig := signRaw(t, "d=example.uk; h=From; i=@example.u\u212a", fromField)
+	if err := verifyWithRecord(t, sig+mailString, dnsPublicKey)[0].Err; !IsPermFail(err) {
+		t.Errorf("Expected permfail for a similar domain, got: %v", err)
+	}
+}
+
 func signRelaxed(t *testing.T, msg string) string {
 	t.Helper()
 
