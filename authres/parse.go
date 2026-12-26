@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 // ResultValue is an authentication result value, as defined in RFC 5451 section
@@ -275,26 +274,16 @@ var results = map[string]newResultFunc{
 // Parse parses the provided Authentication-Results header field. It returns the
 // authentication service identifier and authentication results.
 func Parse(v string) (identifier string, results []Result, err error) {
-	parts := strings.Split(v, ";")
+	p := parser{v}
 
-	identifier = strings.TrimSpace(parts[0])
-	i := strings.IndexFunc(identifier, unicode.IsSpace)
-	if i > 0 {
-		version := strings.TrimSpace(identifier[i:])
-		if version != "1" {
-			return "", nil, errors.New("msgauth: unsupported version")
-		}
-
-		identifier = identifier[:i]
+	identifier, err = p.readIdentifier()
+	if err != nil {
+		return "", nil, err
 	}
 
-	for i := 1; i < len(parts); i++ {
-		s := strings.TrimSpace(parts[i])
-		if s == "" {
-			continue
-		}
-
-		result, err := parseResult(s)
+	for p.s != "" {
+		p.s = strings.TrimPrefix(p.s, ";")
+		result, err := p.readResult()
 		if err != nil {
 			return identifier, results, err
 		}
@@ -302,33 +291,10 @@ func Parse(v string) (identifier string, results []Result, err error) {
 			results = append(results, result)
 		}
 	}
-	return
+	return identifier, results, nil
 }
 
-func parseResult(s string) (Result, error) {
-	// TODO: ignore header comments in parenthesis
-
-	parts := strings.Fields(s)
-	if len(parts) == 0 || parts[0] == "none" {
-		return nil, nil
-	}
-
-	k, v, err := parseParam(parts[0])
-	if err != nil {
-		return nil, err
-	}
-	method, value := k, ResultValue(strings.ToLower(v))
-
-	params := make(map[string]string)
-	for i := 1; i < len(parts); i++ {
-		k, v, err := parseParam(parts[i])
-		if err != nil {
-			continue
-		}
-
-		params[k] = v
-	}
-
+func newResult(method string, value ResultValue, params map[string]string) (Result, error) {
 	newResult, ok := results[method]
 
 	var r Result
@@ -342,14 +308,206 @@ func parseResult(s string) (Result, error) {
 		}
 	}
 
-	err = r.parse(value, params)
+	err := r.parse(value, params)
 	return r, err
 }
 
-func parseParam(s string) (k string, v string, err error) {
-	k, v, ok := strings.Cut(s, "=")
-	if !ok {
-		return "", "", errors.New("msgauth: malformed authentication method and value")
+// Words end with whitespace, a comment or a semicolon. Keys also end with an
+// equals sign, but values may contain some (e.g. header.b).
+const (
+	whitespace  = " \t\r\n"
+	valueDelims = whitespace + "(;"
+	keyDelims   = valueDelims + "="
+)
+
+// parser reads the syntax defined in RFC 8601 section 2.2. It's lenient with
+// regard to the characters allowed in keys and values. Quoted strings and
+// comments often contain text chosen by the sender of the message, so they must
+// never be mistaken for anything else.
+//
+// All methods skip the whitespace and comments which follow what they read.
+type parser struct {
+	s string // remaining input
+}
+
+// atResultEnd returns true if there's nothing left to read for the current
+// result.
+func (p *parser) atResultEnd() bool {
+	return p.s == "" || p.s[0] == ';'
+}
+
+func (p *parser) skipSpace() error {
+	for {
+		p.s = strings.TrimLeft(p.s, whitespace)
+		if !strings.HasPrefix(p.s, "(") {
+			return nil
+		}
+
+		n := commentLen(p.s)
+		if n == 0 {
+			return errors.New("msgauth: unterminated comment")
+		}
+		p.s = p.s[n:]
 	}
-	return strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v), nil
+}
+
+func (p *parser) readWord(delims string) (string, error) {
+	i := 0
+	for i < len(p.s) && strings.IndexByte(delims, p.s[i]) < 0 {
+		if p.s[i] != '"' {
+			i++
+			continue
+		}
+
+		n := quotedStringLen(p.s[i:])
+		if n == 0 {
+			return "", errors.New("msgauth: unterminated quoted string")
+		}
+		i += n
+	}
+
+	word := p.s[:i]
+	p.s = p.s[i:]
+	return word, p.skipSpace()
+}
+
+func (p *parser) readIdentifier() (string, error) {
+	if err := p.skipSpace(); err != nil {
+		return "", err
+	}
+	identifier, err := p.readWord(valueDelims)
+	if err != nil {
+		return "", err
+	}
+	version, err := p.readWord(valueDelims)
+	if err != nil {
+		return "", err
+	}
+	if !p.atResultEnd() || (version != "" && version != "1") {
+		return "", errors.New("msgauth: unsupported version")
+	}
+	return unquote(identifier), nil
+}
+
+// readResult returns nil if there is no result.
+func (p *parser) readResult() (Result, error) {
+	if err := p.skipSpace(); err != nil {
+		return nil, err
+	}
+	method, value, hasValue, err := p.readParam()
+	if err != nil {
+		return nil, err
+	}
+
+	params := make(map[string]string)
+	for !p.atResultEnd() {
+		k, v, ok, err := p.readParam()
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			params[k] = unquote(v)
+		}
+	}
+
+	if !hasValue && (method == "" || method == "none") {
+		return nil, nil
+	}
+	if !hasValue || method == "" {
+		return nil, errors.New("msgauth: malformed authentication method and value")
+	}
+	return newResult(method, ResultValue(strings.ToLower(value)), params)
+}
+
+// readParam reads a key and its value. If the key isn't followed by an equals
+// sign, ok is false.
+func (p *parser) readParam() (k, v string, ok bool, err error) {
+	k, err = p.readWord(keyDelims)
+	if err != nil {
+		return "", "", false, err
+	}
+	k = strings.ToLower(k)
+
+	p.s, ok = strings.CutPrefix(p.s, "=")
+	if !ok {
+		return k, "", false, nil
+	}
+	v, err = p.readValue()
+	return k, v, true, err
+}
+
+func (p *parser) readValue() (string, error) {
+	n := len(p.s)
+	if err := p.skipSpace(); err != nil {
+		return "", err
+	}
+
+	if len(p.s) < n {
+		// Whitespace is allowed before the value, but the value may also be
+		// missing: "a= b=c"
+		next := *p
+		if _, err := next.readWord(keyDelims); err != nil {
+			return "", err
+		}
+		if strings.HasPrefix(next.s, "=") {
+			return "", nil
+		}
+	}
+
+	return p.readWord(valueDelims)
+}
+
+// commentLen returns the length of the comment at the beginning of s, or zero if
+// it's unterminated. Comments can be nested.
+func commentLen(s string) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		if depth == 0 {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// quotedStringLen returns the length of the quoted string at the beginning of s,
+// or zero if there is none or if it's unterminated.
+func quotedStringLen(s string) int {
+	if !strings.HasPrefix(s, `"`) {
+		return 0
+	}
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return 0
+}
+
+var unfolder = strings.NewReplacer("\r", "", "\n", "")
+
+// unquote returns the contents of a quoted string. Other words are left as is,
+// including email addresses with a quoted local part.
+func unquote(s string) string {
+	if s != "" && quotedStringLen(s) == len(s) {
+		var b strings.Builder
+		for i := 1; i < len(s)-1; i++ {
+			if s[i] == '\\' {
+				i++
+			}
+			b.WriteByte(s[i])
+		}
+		s = b.String()
+	}
+	return unfolder.Replace(s)
 }
