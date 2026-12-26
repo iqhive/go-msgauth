@@ -43,117 +43,95 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 	if options != nil && options.LookupTXT != nil {
 		txts, err = options.LookupTXT("_dmarc." + domain)
 	} else {
-		txts, err = net.LookupTXT("_dmarc." + domain)
+		txts, err = lookupTXT("_dmarc." + domain)
 	}
-	if netErr, ok := err.(net.Error); ok && netErr.Temporary() {
-		return nil, tempFailError("TXT record unavailable: " + err.Error())
-	} else if err != nil {
-		if dnsErr, ok := err.(*net.DNSError); ok && dnsErr.IsNotFound {
+	if err != nil {
+		if isTempLookupError(err) {
+			return nil, tempFailError("TXT record unavailable: " + err.Error())
+		}
+		if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
 			return nil, ErrNoPolicy
 		}
 		return nil, errors.New("dmarc: failed to lookup TXT record: " + err.Error())
 	}
 
+	var records []string
 	for _, txt := range txts {
-		if !strings.HasPrefix(txt, "v=") {
-			continue
+		if hasSupportedVersion(txt) {
+			records = append(records, txt)
 		}
-		record, err := Parse(txt)
-		if err == errUnsupportedVersion {
-			continue
-		}
-		return record, err
 	}
-
-	return nil, ErrNoPolicy
+	// RFC 7489 section 6.6.3: DMARC isn't applied if there are multiple records.
+	// Picking one would make the policy depend on the order of DNS answers.
+	if len(records) != 1 {
+		return nil, ErrNoPolicy
+	}
+	return Parse(records[0])
 }
 
-func Parse(txt string) (*Record, error) {
-	params, err := parseParams(txt)
-	if err != nil {
-		return nil, err
-	}
+// lookupTXT looks up the TXT records of a fully-qualified domain name.
+//
+// The trailing dot prevents the resolver from also trying the name with the
+// suffixes of its search list. After a temporary failure for the name itself,
+// it would report the outcome for the last suffix, usually "not found".
+func lookupTXT(name string) ([]string, error) {
+	return net.LookupTXT(strings.TrimSuffix(name, ".") + ".")
+}
 
-	if params["v"] != "DMARC1" {
+// isTempLookupError returns true if a DNS lookup failed for another reason than
+// a missing record.
+func isTempLookupError(err error) bool {
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok {
+		return !dnsErr.IsNotFound
+	}
+	netErr, ok := errors.AsType[net.Error](err)
+	return ok && netErr.Temporary()
+}
+
+// Parse parses a DMARC record.
+//
+// As recommended by RFC 7489 section 6.3, syntax errors are ignored, except in
+// the version and in the policies: a mistake in e.g. the reporting options must
+// not disable the policy.
+func Parse(txt string) (*Record, error) {
+	if !hasSupportedVersion(txt) {
 		return nil, errUnsupportedVersion
 	}
 
+	params := parseParams(txt)
 	rec := new(Record)
 
 	p, ok := params["p"]
 	if !ok {
 		return nil, errors.New("dmarc: record is missing a 'p' parameter")
 	}
+	var err error
 	rec.Policy, err = parsePolicy(p, "p")
 	if err != nil {
 		return nil, err
 	}
 
-	rec.DKIMAlignment = AlignmentRelaxed
-	if adkim, ok := params["adkim"]; ok {
-		rec.DKIMAlignment, err = parseAlignmentMode(adkim, "adkim")
-		if err != nil {
-			return nil, err
+	rec.DKIMAlignment = parseAlignmentMode(params["adkim"])
+	rec.SPFAlignment = parseAlignmentMode(params["aspf"])
+	rec.FailureOptions = parseFailureOptions(params["fo"])
+
+	if pct, err := strconv.Atoi(params["pct"]); err == nil && pct >= 0 && pct <= 100 {
+		rec.Percent = &pct
+	}
+
+	for f := range strings.SplitSeq(params["rf"], ":") {
+		if strings.EqualFold(strings.TrimSpace(f), string(ReportFormatAFRF)) {
+			rec.ReportFormat = append(rec.ReportFormat, ReportFormatAFRF)
 		}
 	}
 
-	rec.SPFAlignment = AlignmentRelaxed
-	if aspf, ok := params["aspf"]; ok {
-		rec.SPFAlignment, err = parseAlignmentMode(aspf, "aspf")
-		if err != nil {
-			return nil, err
-		}
+	// The interval is a 32-bit integer
+	if ri, err := strconv.ParseUint(params["ri"], 10, 32); err == nil {
+		rec.ReportInterval = time.Duration(ri) * time.Second
 	}
 
-	if fo, ok := params["fo"]; ok {
-		rec.FailureOptions, err = parseFailureOptions(fo)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if pct, ok := params["pct"]; ok {
-		i, err := strconv.Atoi(pct)
-		if err != nil {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'pct': %v", err)
-		}
-		if i < 0 || i > 100 {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'pct': value %v out of bounds", i)
-		}
-		rec.Percent = &i
-	}
-
-	if rf, ok := params["rf"]; ok {
-		l := strings.Split(rf, ":")
-		rec.ReportFormat = make([]ReportFormat, len(l))
-		for i, f := range l {
-			switch f {
-			case "afrf":
-				rec.ReportFormat[i] = ReportFormat(f)
-			default:
-				return nil, errors.New("dmarc: invalid parameter 'rf'")
-			}
-		}
-	}
-
-	if ri, ok := params["ri"]; ok {
-		i, err := strconv.Atoi(ri)
-		if err != nil {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'ri': %v", err)
-		}
-		if i <= 0 {
-			return nil, fmt.Errorf("dmarc: invalid parameter 'ri': negative or zero duration")
-		}
-		rec.ReportInterval = time.Duration(i) * time.Second
-	}
-
-	if rua, ok := params["rua"]; ok {
-		rec.ReportURIAggregate = parseURIList(rua)
-	}
-
-	if ruf, ok := params["ruf"]; ok {
-		rec.ReportURIFailure = parseURIList(ruf)
-	}
+	rec.ReportURIAggregate = parseURIList(params["rua"])
+	rec.ReportURIFailure = parseURIList(params["ruf"])
 
 	if sp, ok := params["sp"]; ok {
 		rec.SubdomainPolicy, err = parsePolicy(sp, "sp")
@@ -165,46 +143,45 @@ func Parse(txt string) (*Record, error) {
 	return rec, nil
 }
 
-func parseParams(s string) (map[string]string, error) {
-	pairs := strings.Split(s, ";")
-	params := make(map[string]string)
-	for _, s := range pairs {
-		kv := strings.SplitN(s, "=", 2)
-		if len(kv) != 2 {
-			if strings.TrimSpace(s) == "" {
-				continue
-			}
-			return params, errors.New("dmarc: malformed params")
-		}
+// hasSupportedVersion checks whether a TXT record is a DMARC record. The version
+// must be the first tag, and it's the only case-sensitive one.
+func hasSupportedVersion(txt string) bool {
+	tag, _, _ := strings.Cut(txt, ";")
+	k, v, _ := strings.Cut(tag, "=")
+	return strings.EqualFold(strings.TrimRight(k, " \t"), "v") && strings.TrimSpace(v) == "DMARC1"
+}
 
-		params[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
+func parseParams(s string) map[string]string {
+	params := make(map[string]string)
+	for pair := range strings.SplitSeq(s, ";") {
+		k, v, ok := strings.Cut(pair, "=")
+		if ok {
+			params[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+		}
 	}
-	return params, nil
+	return params
 }
 
 func parsePolicy(s, param string) (Policy, error) {
-	switch s {
-	case "none", "quarantine", "reject":
-		return Policy(s), nil
+	switch p := Policy(strings.ToLower(s)); p {
+	case PolicyNone, PolicyQuarantine, PolicyReject:
+		return p, nil
 	default:
 		return "", fmt.Errorf("dmarc: invalid policy for parameter '%v'", param)
 	}
 }
 
-func parseAlignmentMode(s, param string) (AlignmentMode, error) {
-	switch s {
-	case "r", "s":
-		return AlignmentMode(s), nil
-	default:
-		return "", fmt.Errorf("dmarc: invalid alignment mode for parameter '%v'", param)
+func parseAlignmentMode(s string) AlignmentMode {
+	if strings.EqualFold(s, string(AlignmentStrict)) {
+		return AlignmentStrict
 	}
+	return AlignmentRelaxed
 }
 
-func parseFailureOptions(s string) (FailureOptions, error) {
-	l := strings.Split(s, ":")
+func parseFailureOptions(s string) FailureOptions {
 	var opts FailureOptions
-	for _, o := range l {
-		switch strings.TrimSpace(o) {
+	for o := range strings.SplitSeq(s, ":") {
+		switch strings.ToLower(strings.TrimSpace(o)) {
 		case "0":
 			opts |= FailureAll
 		case "1":
@@ -213,17 +190,17 @@ func parseFailureOptions(s string) (FailureOptions, error) {
 			opts |= FailureDKIM
 		case "s":
 			opts |= FailureSPF
-		default:
-			return 0, errors.New("dmarc: invalid failure option in parameter 'fo'")
 		}
 	}
-	return opts, nil
+	return opts
 }
 
 func parseURIList(s string) []string {
-	l := strings.Split(s, ",")
-	for i, u := range l {
-		l[i] = strings.TrimSpace(u)
+	var l []string
+	for u := range strings.SplitSeq(s, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			l = append(l, u)
+		}
 	}
 	return l
 }
