@@ -3,6 +3,7 @@ package dkim
 import (
 	"bytes"
 	"crypto"
+	"io"
 	"math/rand"
 	"strings"
 	"testing"
@@ -220,4 +221,54 @@ func TestSign_validTagValues(t *testing.T) {
 			expectVerified(t, b.String(), 1)
 		})
 	}
+}
+
+// expectOptionsCopied changes the options before the message is written.
+func expectOptionsCopied(t *testing.T, change func(options *SignOptions)) {
+	t.Helper()
+
+	options := &SignOptions{
+		Domain:       "example.org",
+		Selector:     "brisbane",
+		Identifier:   "@example.org",
+		Signer:       testPrivateKey,
+		HeaderKeys:   []string{"From", "To"},
+		QueryMethods: []QueryMethod{QueryMethodDNSTXT},
+	}
+	s, err := NewSigner(options)
+	if err != nil {
+		t.Fatalf("Expected no error while creating signer, got: %v", err)
+	}
+
+	change(options)
+
+	if _, err := io.WriteString(s, mailString); err != nil {
+		t.Fatalf("Expected no error while writing mail, got: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Expected no error while closing signer, got: %v", err)
+	}
+
+	sig := s.Signature()
+	for _, tag := range []string{" d=example.org;", " h=From:To;", " i=@example.org;", " q=dns/txt;", " s=brisbane;"} {
+		if !strings.Contains(sig, tag) {
+			t.Errorf("Expected signature to contain %q, got:\n%v", tag, sig)
+		}
+	}
+}
+
+func TestNewSigner_optionsChanged(t *testing.T) {
+	expectOptionsCopied(t, func(options *SignOptions) {
+		options.Domain = "example.com"
+		options.Selector = "sydney"
+		options.Identifier = "@example.com"
+		options.HeaderKeys[1] = "Bcc"
+		options.QueryMethods[0] = "carrier/pigeon"
+	})
+}
+
+func TestNewSigner_optionsCleared(t *testing.T) {
+	expectOptionsCopied(t, func(options *SignOptions) {
+		*options = SignOptions{}
+	})
 }
