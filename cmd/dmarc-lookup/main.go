@@ -15,13 +15,22 @@ func main() {
 		log.Fatal("usage: dmarc-lookup <domain>")
 	}
 
-	rec, err := dmarc.Lookup(domain)
+	discovery, err := dmarc.Discover(domain, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	rec := discovery.Record
 	log.Printf("%#v\n", rec)
 	if rec.Percent != nil {
 		log.Printf("Percent: %v", *rec.Percent) // printed as a pointer above
 	}
+	log.Printf("Record found at: %v", discovery.Domain)
+	log.Printf("Policy: %v", discovery.Policy)
+
+	orgDomain, err := dmarc.OrganizationalDomain(domain, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Organizational domain: %v", orgDomain)
 }

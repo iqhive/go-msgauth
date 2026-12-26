@@ -1,4 +1,4 @@
-// Package dmarc implements DMARC as specified in RFC 7489.
+// Package dmarc implements DMARC as specified in RFC 9989.
 package dmarc
 
 import (
@@ -29,22 +29,38 @@ const (
 	PolicyReject            = "reject"
 )
 
+// PublicSuffix tells whether the subdomains of a domain belong to independent
+// organizations, like the ones of "co.uk".
+type PublicSuffix string
+
+const (
+	PublicSuffixYes     PublicSuffix = "y"
+	PublicSuffixNo      PublicSuffix = "n" // it's an organizational domain
+	PublicSuffixUnknown PublicSuffix = "u"
+)
+
 type ReportFormat string
 
 const (
 	ReportFormatAFRF ReportFormat = "afrf"
 )
 
-// Record is a DMARC record, as defined in RFC 7489 section 6.3.
+// Record is a DMARC record, as defined in RFC 9989 section 4.7.
+//
+// RFC 9989 has removed the "pct", "rf" and "ri" tags of RFC 7489. They are still
+// parsed, but Discover ignores them.
 type Record struct {
-	DKIMAlignment      AlignmentMode  // "adkim"
-	SPFAlignment       AlignmentMode  // "aspf"
-	FailureOptions     FailureOptions // "fo"
-	Policy             Policy         // "p"
-	Percent            *int           // "pct"
-	ReportFormat       []ReportFormat // "rf"
-	ReportInterval     time.Duration  // "ri"
-	ReportURIAggregate []string       // "rua"
-	ReportURIFailure   []string       // "ruf"
-	SubdomainPolicy    Policy         // "sp"
+	DKIMAlignment              AlignmentMode  // "adkim"
+	SPFAlignment               AlignmentMode  // "aspf"
+	FailureOptions             FailureOptions // "fo"
+	NonexistentSubdomainPolicy Policy         // "np"
+	Policy                     Policy         // "p"
+	Percent                    *int           // "pct"
+	PublicSuffix               PublicSuffix   // "psd"
+	ReportFormat               []ReportFormat // "rf"
+	ReportInterval             time.Duration  // "ri"
+	ReportURIAggregate         []string       // "rua"
+	ReportURIFailure           []string       // "ruf"
+	SubdomainPolicy            Policy         // "sp"
+	Testing                    bool           // "t"
 }
