@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,13 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 	if options.Signer == nil {
 		return nil, fmt.Errorf("dkim: no signer specified")
 	}
+
+	// The options are used until the signer is closed, the caller may change
+	// them in the meantime
+	optionsCopy := *options
+	optionsCopy.HeaderKeys = slices.Clone(options.HeaderKeys)
+	optionsCopy.QueryMethods = slices.Clone(options.QueryMethods)
+	options = &optionsCopy
 
 	if err := checkTagValues(options); err != nil {
 		return nil, err
