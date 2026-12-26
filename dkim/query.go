@@ -71,7 +71,7 @@ var queryMethods = map[QueryMethod]queryFunc{
 
 func queryDNSTXT(domain, selector string, txtLookup txtLookupFunc) (*queryResult, error) {
 	if txtLookup == nil {
-		txtLookup = net.LookupTXT
+		txtLookup = lookupTXT
 	}
 
 	txts, err := txtLookup(selector + "._domainkey." + domain)
@@ -95,6 +95,15 @@ func queryDNSTXT(domain, selector string, txtLookup txtLookupFunc) (*queryResult
 	default:
 		return nil, permFailError("multiple TXT records found for key")
 	}
+}
+
+// lookupTXT looks up the TXT records of a fully-qualified domain name.
+//
+// The trailing dot prevents the resolver from also trying the name with the
+// suffixes of its search list. After a temporary failure for the name itself,
+// it would report the outcome for the last suffix, usually "not found".
+func lookupTXT(name string) ([]string, error) {
+	return net.LookupTXT(strings.TrimSuffix(name, ".") + ".")
 }
 
 // maxRSAKeyBits caps RSA moduli from DKIM key records. RFC 8301 section 3.2
