@@ -225,6 +225,39 @@ func TestSign_validTagValues(t *testing.T) {
 	}
 }
 
+// By default all header fields are signed, including fields which can't be
+// listed in the signature.
+func TestSignAndVerify_unusualHeader(t *testing.T) {
+	for _, header := range []string{
+		"From joe@example.org Fri Jul 11 21:00:37 2003\r\n" + mailHeaderString,
+		"X-A;B: c\r\n" + mailHeaderString,
+		mailHeaderString + "garbage\r\n",
+		mailHeaderString + "X-Folded\r\n : c\r\n",
+		mailHeaderString + "Two Words: c\r\n",
+		mailHeaderString + "Subject\u00a0: c\r\n",
+		mailHeaderString + ": c\r\n",
+		"Subject: no From field\r\n",
+		signRaw(t, "d=example.com; h=From", fromField) + mailHeaderString,
+	} {
+		for _, can := range []Canonicalization{CanonicalizationSimple, CanonicalizationRelaxed} {
+			var b bytes.Buffer
+			err := Sign(&b, strings.NewReader(header+"\r\n"+mailBodyString), &SignOptions{
+				Domain:                 "example.org",
+				Selector:               "brisbane",
+				Signer:                 testPrivateKey,
+				HeaderCanonicalization: can,
+			})
+			if err != nil {
+				t.Errorf("Expected no error while signing header %q, got: %v", header, err)
+				continue
+			}
+			if err := verifyWithRecord(t, b.String(), dnsPublicKey)[0].Err; err != nil {
+				t.Errorf("Expected a valid %v signature for header %q, got: %v", can, header, err)
+			}
+		}
+	}
+}
+
 // expectOptionsCopied changes the options before the message is written.
 func expectOptionsCopied(t *testing.T, change func(options *SignOptions)) {
 	t.Helper()

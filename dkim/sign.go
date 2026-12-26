@@ -58,7 +58,8 @@ type SignOptions struct {
 	BodyCanonicalization   Canonicalization
 
 	// A list of header fields to include in the signature. If nil, all headers
-	// will be included. If not nil, "From" MUST be in the list.
+	// will be included, except malformed ones. If not nil, "From" MUST be in the
+	// list.
 	//
 	// See RFC 6376 section 5.4.1 for recommended header fields.
 	HeaderKeys []string
@@ -220,14 +221,9 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 			//"z": "", // TODO
 		}
 
-		var headerKeys []string
-		if options.HeaderKeys != nil {
-			headerKeys = options.HeaderKeys
-		} else {
-			for _, kv := range h {
-				k, _ := parseHeaderField(kv)
-				headerKeys = append(headerKeys, k)
-			}
+		headerKeys := options.HeaderKeys
+		if headerKeys == nil {
+			headerKeys = allHeaderKeys(h)
 		}
 		params["h"] = formatTagList(headerKeys)
 
@@ -333,6 +329,25 @@ func checkTagValues(options *SignOptions) error {
 
 func breaksTag(r rune) bool {
 	return r == ';' || unicode.IsControl(r)
+}
+
+// allHeaderKeys returns the names of all header fields. From is always
+// included since it must be signed, even when it's missing.
+func allHeaderKeys(h header) []string {
+	var keys []string
+	hasFrom := false
+	for _, kv := range h {
+		k, _ := parseHeaderField(kv)
+		if !isFieldName(k) {
+			continue
+		}
+		keys = append(keys, k)
+		hasFrom = hasFrom || asciiEqualFold(k, "From")
+	}
+	if !hasFrom {
+		keys = append(keys, "From")
+	}
+	return keys
 }
 
 // Write implements io.WriteCloser.
