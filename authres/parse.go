@@ -3,6 +3,7 @@ package authres
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -129,12 +130,18 @@ func (r *SenderIDResult) parse(value ResultValue, params map[string]string) erro
 	r.Value = value
 	r.Reason = params["reason"]
 
-	for k, v := range params {
+	// There should be a single header field, make sure that the choice doesn't
+	// depend on the map iteration order otherwise
+	var keys []string
+	for k := range params {
 		if strings.HasPrefix(k, "header.") {
-			r.HeaderKey = strings.TrimPrefix(k, "header.")
-			r.HeaderValue = v
-			break
+			keys = append(keys, k)
 		}
+	}
+	if len(keys) > 0 {
+		k := slices.Min(keys)
+		r.HeaderKey = strings.TrimPrefix(k, "header.")
+		r.HeaderValue = params[k]
 	}
 
 	return nil
