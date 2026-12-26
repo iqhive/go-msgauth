@@ -27,6 +27,8 @@ func Format(identity string, results []Result) string {
 
 func resultMethod(r Result) string {
 	switch r := r.(type) {
+	case *ARCResult:
+		return "arc"
 	case *AuthResult:
 		return "auth"
 	case *DKIMResult:
