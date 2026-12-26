@@ -260,11 +260,14 @@ func (s *session) Headers(h textproto.MIMEHeader, m *milter.Modifier) (milter.Re
 	// Sign if necessary
 	if domain := cmp.Or(s.fromDomain, s.senderDomain); domain != "" {
 		opts := dkim.SignOptions{
-			Domain:       domain,
-			Selector:     selector,
-			Signer:       privateKey,
-			HeaderKeys:   s.signHeaderKeys,
-			QueryMethods: []dkim.QueryMethod{dkim.QueryMethodDNSTXT},
+			Domain:   domain,
+			Selector: selector,
+			Signer:   privateKey,
+			// The exact header isn't known: MTAs strip the space after the colon,
+			// and don't tell if there was none
+			HeaderCanonicalization: dkim.CanonicalizationRelaxed,
+			HeaderKeys:             s.signHeaderKeys,
+			QueryMethods:           []dkim.QueryMethod{dkim.QueryMethodDNSTXT},
 		}
 
 		var err error
