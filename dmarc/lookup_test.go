@@ -3,6 +3,7 @@ package dmarc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"strings"
@@ -68,6 +69,31 @@ func expectRecord(t *testing.T, txt string, want Record) {
 		t.Errorf("Expected no error when parsing %q, got: %v", txt, err)
 	} else if !reflect.DeepEqual(rec, &want) {
 		t.Errorf("Expected record %q to be\n%+v\n but got\n%+v", txt, &want, rec)
+	}
+}
+
+func TestLookup_error(t *testing.T) {
+	timeout := &net.DNSError{Err: "i/o timeout", Name: "example.org", IsTimeout: true}
+	refused := &net.DNSError{Err: "server misbehaving", Name: "example.org"}
+	notFound := &net.DNSError{Err: "no such host", Name: "example.org", IsNotFound: true}
+
+	for _, test := range []struct {
+		err            error
+		temp, noPolicy bool
+	}{
+		{timeout, true, false},
+		{fmt.Errorf("lookup failed: %w", timeout), true, false},
+		{refused, true, false},
+		{notFound, false, true},
+		{fmt.Errorf("lookup failed: %w", notFound), false, true},
+		{errors.New("some other error"), false, false},
+	} {
+		_, err := LookupWithOptions("example.org", &LookupOptions{
+			LookupTXT: func(string) ([]string, error) { return nil, test.err },
+		})
+		if err == nil || IsTempFail(err) != test.temp || (err == ErrNoPolicy) != test.noPolicy {
+			t.Errorf("Expected tempfail = %v and no policy = %v for %#v, got: %v", test.temp, test.noPolicy, test.err, err)
+		}
 	}
 }
 

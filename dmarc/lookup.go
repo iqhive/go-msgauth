@@ -45,10 +45,11 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 	} else {
 		txts, err = lookupTXT("_dmarc." + domain)
 	}
-	if netErr, ok := err.(net.Error); ok && netErr.Temporary() {
-		return nil, tempFailError("TXT record unavailable: " + err.Error())
-	} else if err != nil {
-		if dnsErr, ok := err.(*net.DNSError); ok && dnsErr.IsNotFound {
+	if err != nil {
+		if isTempLookupError(err) {
+			return nil, tempFailError("TXT record unavailable: " + err.Error())
+		}
+		if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
 			return nil, ErrNoPolicy
 		}
 		return nil, errors.New("dmarc: failed to lookup TXT record: " + err.Error())
@@ -75,6 +76,16 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 // it would report the outcome for the last suffix, usually "not found".
 func lookupTXT(name string) ([]string, error) {
 	return net.LookupTXT(strings.TrimSuffix(name, ".") + ".")
+}
+
+// isTempLookupError returns true if a DNS lookup failed for another reason than
+// a missing record.
+func isTempLookupError(err error) bool {
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok {
+		return !dnsErr.IsNotFound
+	}
+	netErr, ok := errors.AsType[net.Error](err)
+	return ok && netErr.Temporary()
 }
 
 func Parse(txt string) (*Record, error) {
