@@ -35,9 +35,35 @@ func TestParse(t *testing.T) {
 				Percent:            intPtr(42),
 				ReportFormat:       []ReportFormat{ReportFormatAFRF},
 				ReportInterval:     time.Hour,
-				ReportURIAggregate: []string{"mailto:a@example.org", "mailto:b@example.org!10m"},
+				ReportURIAggregate: []string{"mailto:a@example.org", "mailto:b@example.org"},
 				ReportURIFailure:   []string{"mailto:c@example.org"},
 				SubdomainPolicy:    PolicyReject,
+			},
+		},
+		{
+			"v=DMARC1; p=none; sp=quarantine; np=reject; psd=n; t=y",
+			Record{
+				NonexistentSubdomainPolicy: PolicyReject,
+				Policy:                     PolicyNone,
+				PublicSuffix:               PublicSuffixNo,
+				SubdomainPolicy:            PolicyQuarantine,
+				Testing:                    true,
+			},
+		},
+		{
+			"v=DMARC1; p=reject; np=none; psd=y; t=n",
+			Record{
+				NonexistentSubdomainPolicy: PolicyNone,
+				Policy:                     PolicyReject,
+				PublicSuffix:               PublicSuffixYes,
+			},
+		},
+		{
+			"v=DMARC1; p=reject; np=quarantine; psd=u",
+			Record{
+				NonexistentSubdomainPolicy: PolicyQuarantine,
+				Policy:                     PolicyReject,
+				PublicSuffix:               PublicSuffixUnknown,
 			},
 		},
 		{
@@ -63,6 +89,9 @@ func expectRecord(t *testing.T, txt string, want Record) {
 	if want.SPFAlignment == "" {
 		want.SPFAlignment = AlignmentRelaxed
 	}
+	if want.PublicSuffix == "" {
+		want.PublicSuffix = PublicSuffixUnknown
+	}
 
 	rec, err := Parse(txt)
 	if err != nil {
@@ -70,6 +99,44 @@ func expectRecord(t *testing.T, txt string, want Record) {
 	} else if !reflect.DeepEqual(rec, &want) {
 		t.Errorf("Expected record %q to be\n%+v\n but got\n%+v", txt, &want, rec)
 	}
+}
+
+// The records of RFC 9989 appendix B.2.
+func TestParse_examples(t *testing.T) {
+	const (
+		feedback   = "mailto:dmarc-feedback@example.com"
+		failures   = "mailto:auth-reports@example.com"
+		thirdParty = "mailto:auth-reports@thirdparty.example.net"
+		tldTest    = "mailto:tld-test@thirdparty.example.net"
+	)
+
+	expectRecord(t, "v=DMARC1; p=none; rua=mailto:dmarc-feedback@example.com", Record{
+		Policy:             PolicyNone,
+		ReportURIAggregate: []string{feedback},
+	})
+	expectRecord(t, "v=DMARC1; p=none; rua=mailto:dmarc-feedback@example.com; "+
+		"ruf=mailto:auth-reports@example.com", Record{
+		Policy:             PolicyNone,
+		ReportURIAggregate: []string{feedback},
+		ReportURIFailure:   []string{failures},
+	})
+	expectRecord(t, "v=DMARC1; p=none; rua=mailto:dmarc-feedback@example.com; "+
+		"ruf=mailto:auth-reports@thirdparty.example.net", Record{
+		Policy:             PolicyNone,
+		ReportURIAggregate: []string{feedback},
+		ReportURIFailure:   []string{thirdParty},
+	})
+	expectRecord(t, "v=DMARC1; p=quarantine; rua=mailto:dmarc-feedback@example.com,"+
+		"mailto:tld-test@thirdparty.example.net; t=y", Record{
+		Policy:             PolicyQuarantine,
+		ReportURIAggregate: []string{feedback, tldTest},
+		Testing:            true,
+	})
+	expectRecord(t, "v=DMARC1; p=reject; rua=mailto:dmarc-feedback@example.com,"+
+		"mailto:tld-test@thirdparty.example.net", Record{
+		Policy:             PolicyReject,
+		ReportURIAggregate: []string{feedback, tldTest},
+	})
 }
 
 func TestParse_caseInsensitive(t *testing.T) {
@@ -83,6 +150,13 @@ func TestParse_caseInsensitive(t *testing.T) {
 		ReportFormat:    []ReportFormat{ReportFormatAFRF},
 		SubdomainPolicy: PolicyNone,
 	})
+	expectRecord(t, "v=DMARC1; p=none; NP=REJECT; PSD=Y; T=Y", Record{
+		NonexistentSubdomainPolicy: PolicyReject,
+		Policy:                     PolicyNone,
+		PublicSuffix:               PublicSuffixYes,
+		Testing:                    true,
+	})
+	expectRecord(t, "v=DMARC1; p=none; psd=N", Record{Policy: PolicyNone, PublicSuffix: PublicSuffixNo})
 }
 
 func TestParse_whitespace(t *testing.T) {
@@ -100,6 +174,7 @@ func TestParse_syntaxErrors(t *testing.T) {
 		"pct=101", "pct=-1", "pct=50%", "pct=", "rf=iodef", "rf=",
 		"ri=0", "ri=-1", "ri=1d", "ri=", "ri=4294967296", "ri=99999999999",
 		"rua=", "ruf=,", "garbage", "=garbage", " ",
+		"psd=x", "psd=yes", "psd=", "t=x", "t=yes", "t=",
 	} {
 		expectRecord(t, "v=DMARC1; p=reject; "+tag, Record{Policy: PolicyReject})
 	}
@@ -113,6 +188,69 @@ func TestParse_syntaxErrors(t *testing.T) {
 	})
 }
 
+// A size limit isn't part of the address, and obsolete (RFC 9989 section 4.8).
+func TestParse_reportSize(t *testing.T) {
+	expectRecord(t, "v=DMARC1; p=none; rua=mailto:a@example.org!10, mailto:b@example.org!2K ,mailto:c@example.org!3m,"+
+		"mailto:d@example.org!4g; ruf=mailto:e@example.org!50t", Record{
+		Policy: PolicyNone,
+		ReportURIAggregate: []string{
+			"mailto:a@example.org", "mailto:b@example.org", "mailto:c@example.org", "mailto:d@example.org",
+		},
+		ReportURIFailure: []string{"mailto:e@example.org"},
+	})
+
+	others := []string{"mailto:a!1@example.org", "mailto:b@example.org!", "mailto:c@example.org!m", "mailto:d@example.org!1x"}
+	expectRecord(t, "v=DMARC1; p=none; rua="+strings.Join(others, ","), Record{
+		Policy:             PolicyNone,
+		ReportURIAggregate: others,
+	})
+}
+
+// If a policy is invalid, the domain owner still gets reports, as if the record
+// had only "p=none" (RFC 9989 section 4.10.1).
+func TestParse_reportsOnly(t *testing.T) {
+	for _, tags := range []string{
+		"",
+		"sp=reject; np=reject;",
+		"p=;",
+		"p=foo;",
+		"p=foo; sp=reject; np=reject;",
+		"p=reject; sp=foo;",
+		"p=reject; sp=; np=reject;",
+		"p=reject; np=foo;",
+		"p=reject; sp=quarantine; np=;",
+	} {
+		expectRecord(t, "v=DMARC1; "+tags+" rua=mailto:a@example.org", Record{
+			Policy:             PolicyNone,
+			ReportURIAggregate: []string{"mailto:a@example.org"},
+		})
+	}
+
+	expectRecord(t, "v=DMARC1; adkim=s; aspf=s; fo=1; psd=y; t=y; rua=foo,https://example.org/dmarc!1m; ruf=mailto:a@example.org",
+		Record{
+			DKIMAlignment:      AlignmentStrict,
+			SPFAlignment:       AlignmentStrict,
+			FailureOptions:     FailureAny,
+			Policy:             PolicyNone,
+			PublicSuffix:       PublicSuffixYes,
+			ReportURIAggregate: []string{"foo", "https://example.org/dmarc"},
+			ReportURIFailure:   []string{"mailto:a@example.org"},
+			Testing:            true,
+		})
+
+	for _, tags := range []string{
+		"rua=", "rua=a@example.org", "rua=mailto:", "rua=:a@example.org", "rua=mailto:!10m", "rua=https://",
+		"rua=%", "rua=//example.org", "ruf=mailto:a@example.org",
+	} {
+		for _, policies := range []string{"", "p=foo; ", "p=reject; sp=foo; ", "p=reject; np=foo; "} {
+			txt := "v=DMARC1; " + policies + tags
+			if rec, err := Parse(txt); err == nil {
+				t.Errorf("Expected an error when parsing %q, got: %+v", txt, rec)
+			}
+		}
+	}
+}
+
 func TestParse_invalid(t *testing.T) {
 	for _, txt := range []string{
 		"",
@@ -120,10 +258,16 @@ func TestParse_invalid(t *testing.T) {
 		"v=DMARC1; p=",
 		"v=DMARC1; p=foo",
 		"v=DMARC1; p=reject; sp=foo",
+		"v=DMARC1; p=reject; sp=",
+		"v=DMARC1; p=reject; np=foo",
+		"v=DMARC1; p=reject; np=",
+		"v=DMARC1; sp=reject; np=reject",
 		"v=DMARC2; p=reject",
 		"v=dmarc1; p=reject",
 		"p=reject",
 		"p=reject; v=DMARC1",
+		"v=DMARC2; p=reject; rua=mailto:a@example.org",
+		"p=reject; v=DMARC1; rua=mailto:a@example.org",
 	} {
 		if rec, err := Parse(txt); err == nil {
 			t.Errorf("Expected an error when parsing %q, got: %+v", txt, rec)

@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,8 +18,8 @@ func (err tempFailError) Error() string {
 	return "dmarc: " + string(err)
 }
 
-// IsTempFail returns true if the error returned by Lookup is a temporary
-// failure.
+// IsTempFail returns true if the error returned by Lookup, Discover or
+// OrganizationalDomain is a temporary failure.
 func IsTempFail(err error) bool {
 	_, ok := err.(tempFailError)
 	return ok
@@ -30,14 +33,31 @@ var errUnsupportedVersion = errors.New("dmarc: unsupported DMARC version")
 // LookupTXT returns the DNS TXT records for the given domain name. If nil, net.LookupTXT is used
 type LookupOptions struct {
 	LookupTXT func(domain string) ([]string, error)
+
+	// DomainExists is used by Discover for the "np" tag. It returns false if the
+	// DNS answers that a domain doesn't exist (NXDOMAIN). A domain without any
+	// records can still exist. If nil, the default resolver of the net package
+	// is used.
+	DomainExists func(domain string) (bool, error)
 }
 
-// Lookup queries a DMARC record for a specified domain.
+// Lookup queries a DMARC record for a specified domain. It doesn't look at other
+// domains, use Discover to find the policy which applies to a message.
 func Lookup(domain string) (*Record, error) {
 	return LookupWithOptions(domain, nil)
 }
 
 func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
+	found, err := lookupRecord(domain, options)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(found.txt)
+}
+
+// lookupRecord returns the only DMARC record of a domain. ErrNoPolicy is
+// returned if there's none, or more than one.
+func lookupRecord(domain string, options *LookupOptions) (publishedRecord, error) {
 	var txts []string
 	var err error
 	if options != nil && options.LookupTXT != nil {
@@ -45,14 +65,11 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 	} else {
 		txts, err = lookupTXT("_dmarc." + domain)
 	}
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
+		return publishedRecord{}, ErrNoPolicy
+	}
 	if err != nil {
-		if isTempLookupError(err) {
-			return nil, tempFailError("TXT record unavailable: " + err.Error())
-		}
-		if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
-			return nil, ErrNoPolicy
-		}
-		return nil, errors.New("dmarc: failed to lookup TXT record: " + err.Error())
+		return publishedRecord{}, lookupError("TXT record", err)
 	}
 
 	var records []string
@@ -61,12 +78,24 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 			records = append(records, txt)
 		}
 	}
-	// RFC 7489 section 6.6.3: DMARC isn't applied if there are multiple records.
-	// Picking one would make the policy depend on the order of DNS answers.
+	// RFC 9989 section 4.10: multiple records are all discarded. Picking one would
+	// make the policy depend on the order of DNS answers.
 	if len(records) != 1 {
-		return nil, ErrNoPolicy
+		return publishedRecord{}, ErrNoPolicy
 	}
-	return Parse(records[0])
+	return publishedRecord{
+		domain:       domain,
+		txt:          records[0],
+		publicSuffix: parsePublicSuffix(parseParams(records[0])["psd"]),
+	}, nil
+}
+
+// lookupError returns the error for a failed DNS lookup of something.
+func lookupError(what string, err error) error {
+	if isTempLookupError(err) {
+		return tempFailError(what + " unavailable: " + err.Error())
+	}
+	return errors.New("dmarc: failed to lookup " + what + ": " + err.Error())
 }
 
 // lookupTXT looks up the TXT records of a fully-qualified domain name.
@@ -90,9 +119,11 @@ func isTempLookupError(err error) bool {
 
 // Parse parses a DMARC record.
 //
-// As recommended by RFC 7489 section 6.3, syntax errors are ignored, except in
-// the version and in the policies: a mistake in e.g. the reporting options must
-// not disable the policy.
+// As required by RFC 9989 section 4.8, syntax errors are ignored, except in the
+// version and in the policies: a mistake in e.g. the reporting options must not
+// disable the policy. If a policy is invalid, or if the "p" tag is missing, the
+// domain owner still gets reports: a record with an address for them is treated
+// like one with "p=none", and any other one is an error (section 4.10.1).
 func Parse(txt string) (*Record, error) {
 	if !hasSupportedVersion(txt) {
 		return nil, errUnsupportedVersion
@@ -101,19 +132,11 @@ func Parse(txt string) (*Record, error) {
 	params := parseParams(txt)
 	rec := new(Record)
 
-	p, ok := params["p"]
-	if !ok {
-		return nil, errors.New("dmarc: record is missing a 'p' parameter")
-	}
-	var err error
-	rec.Policy, err = parsePolicy(p, "p")
-	if err != nil {
-		return nil, err
-	}
-
 	rec.DKIMAlignment = parseAlignmentMode(params["adkim"])
 	rec.SPFAlignment = parseAlignmentMode(params["aspf"])
 	rec.FailureOptions = parseFailureOptions(params["fo"])
+	rec.PublicSuffix = parsePublicSuffix(params["psd"])
+	rec.Testing = strings.EqualFold(params["t"], "y")
 
 	if pct, err := strconv.Atoi(params["pct"]); err == nil && pct >= 0 && pct <= 100 {
 		rec.Percent = &pct
@@ -133,11 +156,11 @@ func Parse(txt string) (*Record, error) {
 	rec.ReportURIAggregate = parseURIList(params["rua"])
 	rec.ReportURIFailure = parseURIList(params["ruf"])
 
-	if sp, ok := params["sp"]; ok {
-		rec.SubdomainPolicy, err = parsePolicy(sp, "sp")
-		if err != nil {
+	if err := parsePolicies(rec, params); err != nil {
+		if !slices.ContainsFunc(rec.ReportURIAggregate, isValidURI) {
 			return nil, err
 		}
+		rec.Policy, rec.SubdomainPolicy, rec.NonexistentSubdomainPolicy = PolicyNone, "", ""
 	}
 
 	return rec, nil
@@ -162,6 +185,31 @@ func parseParams(s string) map[string]string {
 	return params
 }
 
+func parsePolicies(rec *Record, params map[string]string) error {
+	p, ok := params["p"]
+	if !ok {
+		return errors.New("dmarc: record is missing a 'p' parameter")
+	}
+	var err error
+	rec.Policy, err = parsePolicy(p, "p")
+	if err != nil {
+		return err
+	}
+	if sp, ok := params["sp"]; ok {
+		rec.SubdomainPolicy, err = parsePolicy(sp, "sp")
+		if err != nil {
+			return err
+		}
+	}
+	if np, ok := params["np"]; ok {
+		rec.NonexistentSubdomainPolicy, err = parsePolicy(np, "np")
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func parsePolicy(s, param string) (Policy, error) {
 	switch p := Policy(strings.ToLower(s)); p {
 	case PolicyNone, PolicyQuarantine, PolicyReject:
@@ -176,6 +224,15 @@ func parseAlignmentMode(s string) AlignmentMode {
 		return AlignmentStrict
 	}
 	return AlignmentRelaxed
+}
+
+func parsePublicSuffix(s string) PublicSuffix {
+	switch p := PublicSuffix(strings.ToLower(s)); p {
+	case PublicSuffixYes, PublicSuffixNo:
+		return p
+	default:
+		return PublicSuffixUnknown
+	}
 }
 
 func parseFailureOptions(s string) FailureOptions {
@@ -195,12 +252,22 @@ func parseFailureOptions(s string) FailureOptions {
 	return opts
 }
 
+// maxReportSize is the obsolete part of a reporting URI which limits the size of
+// reports. It's not part of the address, and ignored (RFC 9989 section 4.8).
+var maxReportSize = regexp.MustCompile(`![0-9]+[kKmMgGtT]?$`)
+
 func parseURIList(s string) []string {
 	var l []string
 	for u := range strings.SplitSeq(s, ",") {
-		if u = strings.TrimSpace(u); u != "" {
+		u = maxReportSize.ReplaceAllString(strings.TrimSpace(u), "")
+		if u != "" {
 			l = append(l, u)
 		}
 	}
 	return l
+}
+
+func isValidURI(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme != "" && (u.Opaque != "" || u.Host != "")
 }
