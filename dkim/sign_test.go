@@ -205,6 +205,7 @@ func TestSign_validTagValues(t *testing.T) {
 		{"identifier in subdomain", func(o *SignOptions) { o.Identifier = "joe@football.example.org" }},
 		{"internationalized identifier", func(o *SignOptions) { o.Identifier = "jos\u00e9@example.org" }},
 		{"internationalized domain", func(o *SignOptions) { o.Domain = "b\u00fccher.example"; o.Selector = "\u00e9t\u00e9" }},
+		{"no query methods", func(o *SignOptions) { o.QueryMethods = []QueryMethod{} }},
 		{"query method", func(o *SignOptions) { o.QueryMethods = []QueryMethod{QueryMethodDNSTXT} }},
 		{"missing header field", func(o *SignOptions) { o.HeaderKeys = []string{"From", "from", "X-Missing"} }},
 	} {

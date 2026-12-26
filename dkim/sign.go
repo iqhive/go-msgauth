@@ -223,7 +223,7 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 			params["i"] = options.Identifier
 		}
 
-		if options.QueryMethods != nil {
+		if len(options.QueryMethods) > 0 {
 			methods := make([]string, len(options.QueryMethods))
 			for i, method := range options.QueryMethods {
 				methods[i] = string(method)
