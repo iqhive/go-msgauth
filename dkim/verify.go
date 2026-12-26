@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -231,9 +232,10 @@ func verify(h header, index headerIndex, r io.Reader, sigField *signature, optio
 		}
 	}
 
+	identDomain := verif.Domain
 	if i, ok := params["i"]; ok {
 		verif.Identifier = stripWhitespace(i)
-		identDomain, ok := identifierDomain(verif.Identifier)
+		identDomain, ok = identifierDomain(verif.Identifier)
 		if !ok {
 			return verif, permFailError("malformed identifier")
 		}
@@ -296,6 +298,11 @@ func verify(h header, index headerIndex, r io.Reader, sigField *signature, optio
 		return verif, err
 	} else if res == nil {
 		return verif, permFailError("unsupported public key query method")
+	}
+
+	// The "s" flag forbids the use of subdomains in the identifier
+	if slices.Contains(res.Flags, "s") && !strings.EqualFold(identDomain, verif.Domain) {
+		return verif, permFailError("domain mismatch")
 	}
 
 	// Parse algos
