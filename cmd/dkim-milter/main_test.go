@@ -1,11 +1,21 @@
 package main
 
 import (
+	"bufio"
+	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"net"
 	"net/textproto"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,6 +29,44 @@ import (
 )
 
 const testIdentity = "mx.example.com"
+
+// The test binary behaves like dkim-milter when this variable is set.
+const runMainEnv = "DKIM_MILTER_TEST_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runMainEnv) != "" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// startMilter runs dkim-milter until it's ready for connections, or exits. It
+// returns whether it was ready, and what it logged.
+func startMilter(t *testing.T, args ...string) (started bool, output string) {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], append(args, "-l", "tcp://127.0.0.1:0")...)
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatalf("Failed to get output of milter: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Failed to run milter: %v", err)
+	}
+
+	var logged strings.Builder
+	for scanner := bufio.NewScanner(stderr); !started && scanner.Scan(); {
+		started = strings.Contains(scanner.Text(), "Milter listening")
+		logged.WriteString(scanner.Text() + "\n")
+	}
+	if started {
+		cmd.Process.Kill()
+	}
+	cmd.Wait()
+	return started, logged.String()
+}
 
 // listener accepts connections which can be lost while the milter writes.
 type listener struct {
@@ -417,5 +465,49 @@ func TestSign_addedFrom(t *testing.T) {
 	}
 	if verifs[0].Err == nil {
 		t.Error("Expected signature to be broken by a second From field")
+	}
+}
+
+func writeKey(t *testing.T, key any) string {
+	t.Helper()
+
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("Failed to marshal key: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "key")
+	b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatalf("Failed to write key: %v", err)
+	}
+	return path
+}
+
+func generateKeys(t *testing.T) map[string]any {
+	t.Helper()
+
+	rsaKey, err1 := rsa.GenerateKey(rand.Reader, 1024)
+	_, edKey, err2 := ed25519.GenerateKey(rand.Reader)
+	ecKey, err3 := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	xKey, err4 := ecdh.X25519().GenerateKey(rand.Reader)
+	for _, err := range []error{err1, err2, err3, err4} {
+		if err != nil {
+			t.Fatalf("Failed to generate key: %v", err)
+		}
+	}
+	return map[string]any{"rsa": rsaKey, "ed25519": edKey, "ecdsa": ecKey, "x25519": xKey}
+}
+
+// An unsupported key must not go unnoticed until a message has to be signed.
+func TestStart_privateKey(t *testing.T) {
+	for name, key := range generateKeys(t) {
+		supported := name == "rsa" || name == "ed25519"
+		started, output := startMilter(t, "-d", "example.org", "-s", "sel", "-k", writeKey(t, key))
+		if started != supported {
+			t.Errorf("Expected milter to start with %v key = %v, got:\n%v", name, supported, output)
+		}
+		if strings.Contains(output, "panic") {
+			t.Errorf("Expected milter not to panic with %v key, got:\n%v", name, output)
+		}
 	}
 }
