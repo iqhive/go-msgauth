@@ -27,7 +27,6 @@ func init() {
 	flag.IntVar(&nBits, "b", 3072, "number of bits in the key (only for RSA)")
 	flag.StringVar(&filename, "f", "dkim.priv", "private key filename")
 	flag.BoolVar(&readPriv, "y", false, "read private key and print public key")
-	flag.Parse()
 }
 
 type privateKey interface {
@@ -35,6 +34,8 @@ type privateKey interface {
 }
 
 func main() {
+	flag.Parse()
+
 	var privKey privateKey
 	if readPriv {
 		privKey = readPrivKey()
