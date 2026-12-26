@@ -358,6 +358,12 @@ func TestSign(t *testing.T) {
 		{"", []string{`From: "joe@example.org"@example.net`}},
 		{"", []string{"From: Joe Sixpack"}},
 		{"", []string{"Subject: no From field"}},
+		// From takes precedence, regardless of the order
+		{"example.org", []string{testFrom, "Sender: list@lists.example.org"}},
+		{"example.org", []string{"Sender: list@lists.example.org", testFrom}},
+		{"example.org", []string{testFrom, "Sender: list@example.net"}},
+		{"lists.example.org", []string{"From: joe@example.net", "Sender: list@lists.example.org"}},
+		{"lists.example.org", []string{"Sender: list@lists.example.org", "From: Joe Sixpack"}},
 	} {
 		t.Run(strings.Join(test.fields, ", "), func(t *testing.T) {
 			if d := verifySigned(t, newMTA(t).send(test.fields...)); d != test.domain {
