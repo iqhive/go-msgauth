@@ -1,6 +1,12 @@
 package main
 
 import (
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,5 +85,40 @@ func TestGenerate_existingFile(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filename); err != nil || string(b) != "precious" {
 		t.Errorf("Expected existing file to be left alone, got: %q, %v", b, err)
+	}
+}
+
+func TestRead_missingFile(t *testing.T) {
+	_, stderr, err := keygen(t, "-y", "-f", filepath.Join(t.TempDir(), "missing"))
+	if err == nil || !strings.Contains(stderr, "private key") {
+		t.Errorf("Expected an error about the private key, got: %v\n%v", err, stderr)
+	}
+}
+
+func TestRead_unsupportedKey(t *testing.T) {
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("Failed to generate key: %v", err)
+	}
+	x25519Key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("Failed to generate key: %v", err)
+	}
+
+	for _, key := range []any{ecdsaKey, x25519Key} {
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatalf("Failed to marshal key: %v", err)
+		}
+		filename := filepath.Join(t.TempDir(), "key")
+		b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+		if err := os.WriteFile(filename, b, 0600); err != nil {
+			t.Fatalf("Failed to write key: %v", err)
+		}
+
+		_, stderr, err := keygen(t, "-y", "-f", filename)
+		if err == nil || !strings.Contains(stderr, "Unsupported") || strings.Contains(stderr, "panic") {
+			t.Errorf("Expected an error for %T, got: %v\n%v", key, err, stderr)
+		}
 	}
 }

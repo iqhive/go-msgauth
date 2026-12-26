@@ -70,7 +70,7 @@ func genPrivKey() privateKey {
 func readPrivKey() privateKey {
 	b, err := os.ReadFile(filename)
 	if err != nil {
-		log.Fatalf("Failed to read public key file: %v", err)
+		log.Fatalf("Failed to read private key file: %v", err)
 	}
 
 	block, _ := pem.Decode(b)
@@ -86,7 +86,11 @@ func readPrivKey() privateKey {
 	}
 
 	log.Printf("Private key read from %q", filename)
-	return privKey.(privateKey)
+	signer, ok := privKey.(crypto.Signer)
+	if !ok {
+		log.Fatalf("Unsupported private key type %T", privKey)
+	}
+	return signer
 }
 
 func writePrivKey(privKey privateKey) {
@@ -139,7 +143,7 @@ func printPubKey(pubKey crypto.PublicKey) {
 		keyType = "ed25519"
 		pubBytes = pubKey
 	default:
-		panic("unreachable")
+		log.Fatalf("Unsupported public key type %T", pubKey)
 	}
 
 	params := []string{
