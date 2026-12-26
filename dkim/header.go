@@ -11,7 +11,10 @@ import (
 	"strings"
 )
 
-const crlf = "\r\n"
+const (
+	crlf = "\r\n"
+	wsp  = " \t"
+)
 
 type header []string
 
@@ -74,9 +77,27 @@ func foldHeaderField(kv string) string {
 	return fold.String() + crlf
 }
 
+// parseHeaderField splits a header field into its name and value.
+//
+// Only spaces and tabs are allowed between the name and the colon. Anything
+// else is kept as part of the name: other parsers wouldn't recognize e.g.
+// "From\u00a0:" as a From field, so it must not count as the signed one here.
 func parseHeaderField(s string) (string, string) {
 	key, value, _ := strings.Cut(s, ":")
-	return strings.TrimSpace(key), strings.TrimSpace(value)
+	return strings.TrimRight(key, wsp), strings.TrimSpace(value)
+}
+
+// lowerFieldName converts the ASCII letters of a header field name to
+// lowercase. strings.ToLower isn't suitable because it converts other
+// characters to ASCII letters, e.g. U+212A (KELVIN SIGN) to "k".
+func lowerFieldName(name string) string {
+	b := []byte(name)
+	for i, ch := range b {
+		if 'A' <= ch && ch <= 'Z' {
+			b[i] = ch + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 func parseHeaderParams(s string) (map[string]string, error) {
@@ -158,14 +179,14 @@ func newHeaderPicker(h header) *headerPicker {
 }
 
 func (p *headerPicker) Pick(key string) string {
-	key = strings.ToLower(key)
+	key = lowerFieldName(key)
 
 	at := p.picked[key]
 	for i := len(p.h) - 1; i >= 0; i-- {
 		kv := p.h[i]
 		k, _ := parseHeaderField(kv)
 
-		if !strings.EqualFold(k, key) {
+		if lowerFieldName(k) != key {
 			continue
 		}
 

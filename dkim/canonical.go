@@ -42,7 +42,7 @@ func (c *relaxedCanonicalizer) CanonicalizeHeader(s string) string {
 		return strings.TrimSpace(strings.ToLower(s)) + ":" + crlf
 	}
 
-	k = strings.TrimSpace(strings.ToLower(k))
+	k = strings.TrimRight(lowerFieldName(k), wsp)
 	// Only a CRLF is part of the folding. A lone CR isn't whitespace: treating
 	// it as such would allow to replace a signed space with a CR, which some
 	// software takes for a line break.

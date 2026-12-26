@@ -388,3 +388,53 @@ func TestVerify_addedCR(t *testing.T) {
 		}
 	}
 }
+
+// An attacker must not be able to disguise the signed From field of a message,
+// so that other software doesn't recognize it, and to add another one.
+func TestVerify_spoofedFrom(t *testing.T) {
+	signed := signRelaxed(t, "From: Joe <joe@example.org>\r\n\r\nHi.\r\n")
+	spoofed := "From: The CEO <ceo@example.org>\r\n" + strings.Replace(signed, "\r\nFrom:", "\r\nFrom\u00a0:", 1)
+	if err := verifyWithRecord(t, spoofed, dnsPublicKey)[0].Err; !isFail(err) {
+		t.Errorf("Expected signature to be broken by a spoofed From field, got: %v, message:\n%v", err, spoofed)
+	}
+}
+
+// Fields with another name must not count as signed ones.
+func TestVerify_alteredFieldName(t *testing.T) {
+	for _, can := range []Canonicalization{CanonicalizationSimple, CanonicalizationRelaxed} {
+		var b bytes.Buffer
+		err := Sign(&b, strings.NewReader("X-Ticket: 1\r\n"+mailString), &SignOptions{
+			Domain:                 "example.org",
+			Selector:               "brisbane",
+			Signer:                 testPrivateKey,
+			HeaderCanonicalization: can,
+			HeaderKeys:             []string{"From", "X-Ticket"},
+		})
+		if err != nil {
+			t.Fatalf("Expected no error while signing mail, got: %v", err)
+		}
+		signed := b.String()
+		expectVerified(t, signed, 1)
+
+		for _, repl := range [][2]string{
+			{"\r\nFrom:", "\r\nFrom\u00a0:"},
+			{"\r\nFrom:", "\r\nFrom\u0085:"},
+			{"\r\nFrom:", "\r\nFrom\v:"},
+			{"\r\nFrom:", "\r\nFrom\r:"},
+			{"\r\nFrom:", "\r\nFrom\r\n :"},
+			{"\r\nX-Ticket:", "\r\nX-Tic\u212aet:"}, // KELVIN SIGN
+		} {
+			msg := strings.Replace(signed, repl[0], repl[1], 1)
+			if err := verifyWithRecord(t, msg, dnsPublicKey)[0].Err; !isFail(err) {
+				t.Errorf("Expected %v signature to fail with %q instead of %q, got: %v", can, repl[1], repl[0], err)
+			}
+		}
+	}
+}
+
+func TestVerify_obsoleteFieldName(t *testing.T) {
+	// RFC 5322 section 4.5 allows whitespace before the colon
+	from := "From \t: joe@football.example.com\r\n"
+	sig := signRaw(t, "d=example.com; h=From", from)
+	expectVerified(t, sig+from+"\r\n"+mailBodyString, 1)
+}
