@@ -364,6 +364,9 @@ func TestSign(t *testing.T) {
 		{"example.org", []string{testFrom, "Sender: list@example.net"}},
 		{"lists.example.org", []string{"From: joe@example.net", "Sender: list@lists.example.org"}},
 		{"lists.example.org", []string{"Sender: list@lists.example.org", "From: Joe Sixpack"}},
+		// MTAs don't tell whether there's a space after the colon
+		{"example.org", []string{"From:joe@example.org", "Subject:Hi", "To: \t jane@example.net", "Cc:\tjoe@example.net"}},
+		{"example.org", []string{testFrom, "Subject: a long\r\n\tsubject", "To:\r\n jane@example.net"}},
 	} {
 		t.Run(strings.Join(test.fields, ", "), func(t *testing.T) {
 			if d := verifySigned(t, newMTA(t).send(test.fields...)); d != test.domain {
