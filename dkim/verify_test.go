@@ -438,3 +438,10 @@ func TestVerify_obsoleteFieldName(t *testing.T) {
 	sig := signRaw(t, "d=example.com; h=From", from)
 	expectVerified(t, sig+from+"\r\n"+mailBodyString, 1)
 }
+
+func TestVerify_manyHeaderFields(t *testing.T) {
+	const n = 40000
+	sig := signRaw(t, "d=example.com; h=From"+strings.Repeat(":a", n), fromField)
+	msg := sig + strings.Repeat("b:\r\n", n) + mailString
+	expectFast(t, func() { expectVerified(t, msg, 1) })
+}
