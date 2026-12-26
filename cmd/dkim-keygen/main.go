@@ -95,7 +95,9 @@ func writePrivKey(privKey privateKey) {
 		log.Fatalf("Failed to marshal private key: %v", err)
 	}
 
-	f, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	// Never overwrite a file: an existing key would be lost, and the permissions
+	// of the file might allow others to read the new key
+	f, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		log.Fatalf("Failed to create key file: %v", err)
 	}
