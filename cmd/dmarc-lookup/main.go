@@ -21,4 +21,7 @@ func main() {
 	}
 
 	log.Printf("%#v\n", rec)
+	if rec.Percent != nil {
+		log.Printf("Percent: %v", *rec.Percent) // printed as a pointer above
+	}
 }
