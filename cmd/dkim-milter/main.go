@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/ioutil"
 	"log"
+	"mime"
 	"net"
 	"net/mail"
 	"net/textproto"
@@ -130,18 +131,54 @@ type session struct {
 	mw      io.Writer
 }
 
+// addressParser accepts any charset in display names, since they aren't used.
+// By default, net/mail fails if it doesn't support the charset.
+var addressParser = mail.AddressParser{
+	WordDecoder: &mime.WordDecoder{
+		CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+			return input, nil
+		},
+	},
+}
+
+var unfolder = strings.NewReplacer("\r", "", "\n", "")
+
 func parseAddressDomain(s string) (string, error) {
-	addr, err := mail.ParseAddress(s)
+	addr, err := addressParser.Parse(unfolder.Replace(s))
 	if err != nil {
 		return "", err
 	}
 
-	parts := strings.SplitN(addr.Address, "@", 2)
-	if len(parts) != 2 {
+	// The local part may contain an "@" as well
+	at := strings.LastIndexByte(addr.Address, '@')
+	if at < 0 {
 		return "", fmt.Errorf("dkim-milter: malformed address: missing '@'")
 	}
 
-	return parts[1], nil
+	return addr.Address[at+1:], nil
+}
+
+// matchSignDomain returns the domain of the address in a header field if
+// messages should be signed for it, or an empty string. Anybody can send
+// malformed addresses, so they aren't a reason to fail.
+func matchSignDomain(value string) string {
+	domain, err := parseAddressDomain(value)
+	if err != nil {
+		if verbose {
+			log.Printf("Not signing for malformed address: %q", err)
+		}
+		return ""
+	}
+	domain = strings.ToLower(domain)
+
+	matches := func(pattern string) bool {
+		ok, _ := path.Match(pattern, domain) // patterns are checked on startup
+		return ok
+	}
+	if !slices.ContainsFunc(signDomains, matches) {
+		return ""
+	}
+	return domain
 }
 
 func (s *session) MailFrom(from string, m *milter.Modifier) (milter.Response, error) {
@@ -151,19 +188,8 @@ func (s *session) MailFrom(from string, m *milter.Modifier) (milter.Response, er
 
 func (s *session) Header(name string, value string, m *milter.Modifier) (milter.Response, error) {
 	if strings.EqualFold(name, "From") || strings.EqualFold(name, "Sender") {
-		domain, err := parseAddressDomain(value)
-		if err != nil {
-			return nil, fmt.Errorf("dkim-milter: failed to parse header field %q: %v", name, err)
-		}
-		domain = strings.ToLower(domain)
-
-		for _, pattern := range signDomains {
-			if ok, err := path.Match(pattern, domain); err != nil {
-				return nil, fmt.Errorf("dkim-milter: failed to match domain %q: %v", domain, err)
-			} else if ok {
-				s.signDomain = domain
-				break
-			}
+		if domain := matchSignDomain(value); domain != "" {
+			s.signDomain = domain
 		}
 	}
 

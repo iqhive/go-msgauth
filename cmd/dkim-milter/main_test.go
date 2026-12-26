@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"net"
 	"net/textproto"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-milter"
+	"github.com/emersion/go-msgauth/dkim"
 )
 
 const testIdentity = "mx.example.com"
@@ -224,6 +226,24 @@ func TestVerify_deleteAuthRes(t *testing.T) {
 	}
 }
 
+func TestVerify_unusualFrom(t *testing.T) {
+	for _, fields := range [][]string{
+		{"From: =?windows-1252?Q?Jos=E9?= <jose@example.org>"},
+		{"From: A rather long name\r\n <joe@example.org>"},
+		{"From: joe@example.org, jane@example.org", "Sender: joe@example.org"},
+		{"From: Joe Sixpack"},
+		{"From:"},
+		{"From: undisclosed-senders:;"},
+		{"Subject: no From field"},
+		{testFrom, "Sender: <>"},
+		{testFrom, testFrom},
+	} {
+		t.Run(strings.Join(fields, ", "), func(t *testing.T) {
+			expectHeader(t, newMTA(t).send(fields...), slices.Insert(slices.Clone(fields), 0, resultNone)...)
+		})
+	}
+}
+
 func TestAbort(t *testing.T) {
 	enableSigning(t, "example.org")
 	m := newMTA(t)
@@ -319,4 +339,54 @@ func enableSigning(t *testing.T, patterns ...string) {
 	}
 	signDomains, selector, privateKey = patterns, "sel", key
 	t.Cleanup(func() { signDomains, selector, privateKey = nil, "", nil })
+}
+
+// verifySigned verifies a message signed by the milter, and returns the domain
+// of its signature. It's empty if the message isn't signed.
+func verifySigned(t *testing.T, fields []string) string {
+	t.Helper()
+
+	msg := strings.Join(fields, "\r\n") + "\r\n\r\n" + testBody
+	pub := privateKey.Public().(ed25519.PublicKey)
+	verifs, err := dkim.VerifyWithOptions(strings.NewReader(msg), &dkim.VerifyOptions{
+		LookupTXT: func(string) ([]string, error) {
+			return []string{"v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(pub)}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Failed to verify message: %v\n%v", err, msg)
+	}
+	if len(verifs) == 0 {
+		return ""
+	}
+	if err := verifs[0].Err; err != nil {
+		t.Errorf("Expected a valid signature, got: %v\n%v", err, msg)
+	}
+	return verifs[0].Domain
+}
+
+func TestSign(t *testing.T) {
+	enableSigning(t, "example.org", "*.example.org")
+
+	for _, test := range []struct {
+		domain string
+		fields []string
+	}{
+		{"example.org", []string{"From: Joe <joe@Example.org>", "To: jane@example.net", "Subject: Hi"}},
+		{"example.org", []string{"From: =?windows-1252?Q?Jos=E9?= <jose@example.org>"}},
+		{"example.org", []string{"From: A rather long name\r\n <joe@example.org>"}},
+		{"example.org", []string{`From: "jane@example.net"@example.org`}},
+		{"sub.example.org", []string{"From: joe@sub.example.org"}},
+		{"", []string{"From: joe@example.net"}},
+		{"", []string{"From: joe@badexample.org"}},
+		{"", []string{`From: "joe@example.org"@example.net`}},
+		{"", []string{"From: Joe Sixpack"}},
+		{"", []string{"Subject: no From field"}},
+	} {
+		t.Run(strings.Join(test.fields, ", "), func(t *testing.T) {
+			if d := verifySigned(t, newMTA(t).send(test.fields...)); d != test.domain {
+				t.Errorf("Expected signature domain to be %q, but got %q", test.domain, d)
+			}
+		})
+	}
 }
