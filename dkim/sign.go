@@ -131,8 +131,12 @@ func NewSigner(options *SignOptions) (*Signer, error) {
 	}
 
 	var keyAlgo string
-	switch options.Signer.Public().(type) {
+	switch pub := options.Signer.Public().(type) {
 	case *rsa.PublicKey:
+		// RFC 8301 section 3.2: signers MUST use RSA keys of at least 1024 bits
+		if pub.N.BitLen() < 1024 {
+			return nil, fmt.Errorf("dkim: key is too short: want 1024 bits, has %v bits", pub.N.BitLen())
+		}
 		keyAlgo = "rsa"
 	case ed25519.PublicKey:
 		keyAlgo = "ed25519"

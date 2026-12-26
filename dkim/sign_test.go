@@ -3,6 +3,8 @@ package dkim
 import (
 	"bytes"
 	"crypto"
+	cryptorand "crypto/rand"
+	"crypto/rsa"
 	"io"
 	"math/rand"
 	"strings"
@@ -271,4 +273,19 @@ func TestNewSigner_optionsCleared(t *testing.T) {
 	expectOptionsCopied(t, func(options *SignOptions) {
 		*options = SignOptions{}
 	})
+}
+
+func TestNewSigner_shortRSAKey(t *testing.T) {
+	// See https://pkg.go.dev/crypto/rsa#hdr-Minimum_key_size
+	t.Setenv("GODEBUG", "rsa1024min=0")
+
+	key, err := rsa.GenerateKey(cryptorand.Reader, 1020)
+	if err != nil {
+		t.Fatalf("Expected no error while generating RSA key, got: %v", err)
+	}
+	s, err := NewSigner(&SignOptions{Domain: "example.org", Selector: "brisbane", Signer: key})
+	if err == nil {
+		s.Close()
+		t.Errorf("Expected an error for a %v-bit RSA key", key.N.BitLen())
+	}
 }
