@@ -275,6 +275,9 @@ func verify(h header, index headerIndex, r io.Reader, sigField *signature, optio
 		if now().After(t) {
 			return verif, permFailError("signature has expired")
 		}
+		if !verif.Time.IsZero() && !t.After(verif.Time) {
+			return verif, permFailError("signature expires before its creation")
+		}
 	}
 
 	// Query public key
