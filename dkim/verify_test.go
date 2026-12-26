@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"reflect"
@@ -522,6 +523,39 @@ func TestVerify_obsoleteFieldName(t *testing.T) {
 	from := "From \t: joe@football.example.com\r\n"
 	sig := signRaw(t, "d=example.com; h=From", from)
 	expectVerified(t, sig+from+"\r\n"+mailBodyString, 1)
+}
+
+func TestVerify_lookupError(t *testing.T) {
+	timeout := &net.DNSError{Err: "i/o timeout", Name: "example.com", IsTimeout: true}
+	refused := &net.DNSError{Err: "server misbehaving", Name: "example.com"}
+	notFound := &net.DNSError{Err: "no such host", Name: "example.com", IsNotFound: true}
+
+	for _, test := range []struct {
+		err  error
+		temp bool
+	}{
+		{timeout, true},
+		{fmt.Errorf("lookup failed: %w", timeout), true},
+		{refused, true},
+		{notFound, false},
+		{fmt.Errorf("lookup failed: %w", notFound), false},
+		{errors.New("no records"), false},
+	} {
+		verifs := verifyWithLookup(t, verifiedMailStringCRLF(), func(string) ([]string, error) {
+			return nil, test.err
+		})
+		err := verifs[0].Err
+		if test.temp && !IsTempFail(err) {
+			t.Errorf("Expected tempfail for %#v, got: %v", test.err, err)
+		}
+		if !test.temp && !IsPermFail(err) {
+			t.Errorf("Expected permfail for %#v, got: %v", test.err, err)
+		}
+	}
+}
+
+func verifiedMailStringCRLF() string {
+	return strings.ReplaceAll(verifiedMailString, "\n", "\r\n")
 }
 
 func TestVerify_manyHeaderFields(t *testing.T) {
