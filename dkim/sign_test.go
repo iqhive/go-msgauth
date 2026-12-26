@@ -5,6 +5,7 @@ import (
 	"crypto"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"io"
 	"math/rand"
 	"strings"
@@ -255,6 +256,32 @@ func TestSignAndVerify_unusualHeader(t *testing.T) {
 				t.Errorf("Expected a valid %v signature for header %q, got: %v", can, header, err)
 			}
 		}
+	}
+}
+
+func TestSignAndVerify_longHeaderKeyList(t *testing.T) {
+	var header strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&header, "X-Header-%v: value\r\n", i)
+	}
+
+	for _, can := range []Canonicalization{CanonicalizationSimple, CanonicalizationRelaxed} {
+		var b bytes.Buffer
+		err := Sign(&b, strings.NewReader(header.String()+mailString), &SignOptions{
+			Domain:                 "example.org",
+			Selector:               "brisbane",
+			Signer:                 testPrivateKey,
+			HeaderCanonicalization: can,
+		})
+		if err != nil {
+			t.Fatalf("Expected no error while signing mail, got: %v", err)
+		}
+		for line := range strings.SplitSeq(b.String(), "\r\n") {
+			if len(line) > 998 {
+				t.Errorf("Expected lines of at most 998 octets, got %v: %.60q...", len(line), line)
+			}
+		}
+		expectVerified(t, b.String(), 1)
 	}
 }
 

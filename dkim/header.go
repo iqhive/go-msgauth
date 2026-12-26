@@ -16,6 +16,10 @@ const (
 	wsp  = " \t"
 )
 
+// maxLineLen is the maximum length of a line, excluding the CRLF, as defined in
+// RFC 5322 section 2.1.1.
+const maxLineLen = 998
+
 type header []string
 
 func readHeader(r *bufio.Reader) (h header, err error) {
@@ -142,6 +146,9 @@ func formatHeaderParams(headerFieldName string, params map[string]string) string
 
 	for _, k := range keys {
 		v := params[k]
+		if k == "h" && len(" h=;")+len(v) > maxLineLen {
+			v = foldTagList(v)
+		}
 		nextLength := 3 + len(line) + len(v) + len(k)
 		if nextLength > 75 {
 			s += line + crlf
@@ -160,6 +167,22 @@ func formatHeaderParams(headerFieldName string, params map[string]string) string
 	}
 
 	return s
+}
+
+// foldTagList folds a colon-separated list. Lines are broken after a colon, so
+// that the items are left intact.
+func foldTagList(s string) string {
+	var fold strings.Builder
+	lineLen := len(" h=")
+	for item := range strings.SplitAfterSeq(s, ":") {
+		if lineLen+len(item) > 75 {
+			fold.WriteString("\r\n ")
+			lineLen = len(" ")
+		}
+		fold.WriteString(item)
+		lineLen += len(item)
+	}
+	return fold.String()
 }
 
 func sortParams(params map[string]string) ([]string, string, bool) {
