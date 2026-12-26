@@ -23,14 +23,19 @@ func TestInvalidSignature(t *testing.T) {
 
 	for _, msg := range []string{
 		body,
-		// No DNS query is made for this signature
+		// No DNS query is made for these signatures
 		"DKIM-Signature: v=1; a=rsa-sha256; d=example.org; s=sel; h=To; bh=; b=\r\n" + body,
+		"DKIM-Signature: v=1; a=rsa-sha256; d=\x1b[31mexample.org; s=sel; h=To; bh=; b=\r\n" + body,
 	} {
 		cmd := exec.CommandContext(t.Context(), os.Args[0])
 		cmd.Env = append(os.Environ(), runMainEnv+"=1")
 		cmd.Stdin = strings.NewReader(msg)
-		if err := cmd.Run(); err == nil {
+		out, err := cmd.CombinedOutput()
+		if err == nil {
 			t.Errorf("Expected an error for message %q", msg)
+		}
+		if strings.Contains(string(out), "\x1b") {
+			t.Errorf("Expected control characters in message %q to be escaped, got: %q", msg, out)
 		}
 	}
 }
