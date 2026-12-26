@@ -153,3 +153,10 @@ func TestQueryDNSTXT_fullyQualified(t *testing.T) {
 		return nil, nil
 	})
 }
+
+func TestParsePublicKey_whitespace(t *testing.T) {
+	record := strings.Replace(dnsPublicKey, "KBgQ", "KB \t gQ", 1)
+	if _, err := parsePublicKey(record); err != nil {
+		t.Errorf("Expected key with whitespace to be accepted, got: %v", err)
+	}
+}
