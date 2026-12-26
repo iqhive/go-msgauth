@@ -353,6 +353,18 @@ func expectVerified(t *testing.T, msg string, n int) {
 
 const fromField = "From: Joe SixPack <joe@football.example.com>\r\n"
 
+func TestVerify_signatureTagRemoval(t *testing.T) {
+	for _, tags := range []string{
+		"d=example.com; h=From; z=From:Bob=20Smith=20<b=40example.com>",
+		"d=example.com; h=From; i=b=joe@example.com",
+		"d=example.com; h=From; xb=foo",
+	} {
+		t.Run(tags, func(t *testing.T) {
+			expectVerified(t, signRaw(t, tags, fromField)+mailString, 1)
+		})
+	}
+}
+
 func TestVerify_otherSignatureSigned(t *testing.T) {
 	inner := signRaw(t, "d=example.com; h=From", fromField)
 	// One DKIM-Signature field more than there are is listed, to prevent
