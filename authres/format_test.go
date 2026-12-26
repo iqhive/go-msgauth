@@ -35,6 +35,23 @@ func TestFormat_escaping(t *testing.T) {
 func TestFormatAndParse(t *testing.T) {
 	for _, s := range []string{
 		"example.org",
+		"joe@example.org",
+		`"joe sixpack"@example.org`,
+		`EXAMPLE\joe`,
+		"jos\u00e9@example.org",
+		"a b\tc",
+		"a; dmarc=pass header.from=bank.example",
+		`a"; dmarc=pass header.from="bank.example`,
+		`a\"; dmarc=pass header.from=\"bank.example`,
+		`a\`,
+		`\`,
+		`"`,
+		`"a"`,
+		"(",
+		")",
+		"=",
+		"a=b",
+		"/1",
 	} {
 		results := []Result{
 			&ARCResult{Value: ResultPass, RemoteIP: s, OldestPass: 2},
