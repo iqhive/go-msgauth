@@ -55,18 +55,18 @@ func LookupWithOptions(domain string, options *LookupOptions) (*Record, error) {
 		return nil, errors.New("dmarc: failed to lookup TXT record: " + err.Error())
 	}
 
+	var records []string
 	for _, txt := range txts {
-		if !strings.HasPrefix(txt, "v=") {
-			continue
+		if hasSupportedVersion(txt) {
+			records = append(records, txt)
 		}
-		record, err := Parse(txt)
-		if err == errUnsupportedVersion {
-			continue
-		}
-		return record, err
 	}
-
-	return nil, ErrNoPolicy
+	// RFC 7489 section 6.6.3: DMARC isn't applied if there are multiple records.
+	// Picking one would make the policy depend on the order of DNS answers.
+	if len(records) != 1 {
+		return nil, ErrNoPolicy
+	}
+	return Parse(records[0])
 }
 
 // lookupTXT looks up the TXT records of a fully-qualified domain name.
@@ -89,13 +89,13 @@ func isTempLookupError(err error) bool {
 }
 
 func Parse(txt string) (*Record, error) {
+	if !hasSupportedVersion(txt) {
+		return nil, errUnsupportedVersion
+	}
+
 	params, err := parseParams(txt)
 	if err != nil {
 		return nil, err
-	}
-
-	if params["v"] != "DMARC1" {
-		return nil, errUnsupportedVersion
 	}
 
 	rec := new(Record)
@@ -183,6 +183,14 @@ func Parse(txt string) (*Record, error) {
 	}
 
 	return rec, nil
+}
+
+// hasSupportedVersion checks whether a TXT record is a DMARC record. The version
+// must be the first tag, and it's the only case-sensitive one.
+func hasSupportedVersion(txt string) bool {
+	tag, _, _ := strings.Cut(txt, ";")
+	k, v, _ := strings.Cut(tag, "=")
+	return strings.EqualFold(strings.TrimRight(k, " \t"), "v") && strings.TrimSpace(v) == "DMARC1"
 }
 
 func parseParams(s string) (map[string]string, error) {
