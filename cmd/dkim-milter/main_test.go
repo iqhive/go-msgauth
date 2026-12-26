@@ -4,11 +4,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net"
+	"net/textproto"
 	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/emersion/go-milter"
@@ -262,6 +264,26 @@ func TestEnd_error(t *testing.T) {
 		t.Error("Expected an error when the milter can't answer")
 	}
 	expectGoroutines(t, before+1) // the server is still running
+}
+
+// go-milter doesn't tell when the connection is lost.
+func TestConnectionLost(t *testing.T) {
+	enableSigning(t, "example.org")
+	identity = testIdentity
+	synctest.Test(t, func(t *testing.T) {
+		s := new(session)
+		if _, err := s.Header("From", "joe@example.org", nil); err != nil {
+			t.Fatalf("Failed to process field: %v", err)
+		}
+		if _, err := s.Headers(textproto.MIMEHeader{}, nil); err != nil {
+			t.Fatalf("Failed to process end of header: %v", err)
+		}
+		if _, err := s.BodyChunk([]byte("Hi"), nil); err != nil {
+			t.Fatalf("Failed to process body: %v", err)
+		}
+		// synctest fails if there are blocked goroutines left after this
+		time.Sleep(time.Hour)
+	})
 }
 
 func enableSigning(t *testing.T, patterns ...string) {

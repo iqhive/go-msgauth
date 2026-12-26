@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/emersion/go-milter"
 	"github.com/emersion/go-msgauth/authres"
@@ -62,7 +63,17 @@ var signHeaderKeys = []string{
 
 const maxVerifications = 5
 
-var errAborted = errors.New("dkim-milter: message aborted")
+// messageTimeout is how long to wait for more data before giving up on a
+// message. go-milter doesn't tell when the connection to the MTA is lost.
+//
+// According to RFC 5321 section 4.5.3.2.6, SMTP clients should wait at least 10
+// minutes for the reply to a message. They may have given up after that.
+const messageTimeout = 10 * time.Minute
+
+var (
+	errAborted = errors.New("dkim-milter: message aborted")
+	errTimeout = errors.New("dkim-milter: timeout while waiting for message data")
+)
 
 const usage = `usage: dkim-milter [options....]
 
@@ -112,11 +123,12 @@ type session struct {
 	signDomain     string
 	signHeaderKeys []string
 
-	done   <-chan error
-	pw     *io.PipeWriter
-	verifs []*dkim.Verification // only valid after done is closed
-	signer *dkim.Signer
-	mw     io.Writer
+	timeout *time.Timer
+	done    <-chan error
+	pw      *io.PipeWriter
+	verifs  []*dkim.Verification // only valid after done is closed
+	signer  *dkim.Signer
+	mw      io.Writer
 }
 
 func parseAddressDomain(s string) (string, error) {
@@ -248,6 +260,14 @@ func (s *session) Headers(h textproto.MIMEHeader, m *milter.Modifier) (milter.Re
 		close(done)
 	}()
 
+	signer := s.signer
+	s.timeout = time.AfterFunc(messageTimeout, func() {
+		pw.CloseWithError(errTimeout)
+		if signer != nil {
+			signer.Close()
+		}
+	})
+
 	// Process header
 	return s.BodyChunk(s.headerBuf.Bytes(), m)
 }
@@ -264,6 +284,7 @@ func (s *session) Abort(m *milter.Modifier) error {
 
 // stop makes sure that nothing is left running for the message.
 func (s *session) stop(err error) {
+	s.timeout.Stop()
 	s.pw.CloseWithError(err)
 	if s.signer != nil {
 		s.signer.Close()
@@ -272,6 +293,8 @@ func (s *session) stop(err error) {
 }
 
 func (s *session) BodyChunk(chunk []byte, m *milter.Modifier) (milter.Response, error) {
+	s.timeout.Reset(messageTimeout)
+
 	if _, err := s.pw.Write(chunk); err != nil {
 		return nil, err
 	}
