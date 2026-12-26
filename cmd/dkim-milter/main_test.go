@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -11,6 +12,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"log"
 	"net"
 	"net/textproto"
 	"os"
@@ -289,6 +291,27 @@ func TestVerify_unusualFrom(t *testing.T) {
 		t.Run(strings.Join(fields, ", "), func(t *testing.T) {
 			expectHeader(t, newMTA(t).send(fields...), slices.Insert(slices.Clone(fields), 0, resultNone)...)
 		})
+	}
+}
+
+func TestVerify_logEscaping(t *testing.T) {
+	verbose = true
+	t.Cleanup(func() { verbose = false })
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	m := newMTA(t)
+	// A signature which fails before any DNS lookup, with a control character in
+	// the domain, which is logged.
+	m.send("DKIM-Signature: v=1; d=\x1b[31mexample.org", testFrom)
+
+	if bytes.ContainsRune(buf.Bytes(), 0x1b) {
+		t.Errorf("Expected control characters in the log to be escaped, got: %q", buf.String())
+	}
+	if !strings.Contains(buf.String(), "example.org") {
+		t.Errorf("Expected the domain to be logged, got: %q", buf.String())
 	}
 }
 

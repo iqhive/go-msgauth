@@ -406,9 +406,9 @@ func (s *session) Body(m *milter.Modifier) (milter.Response, error) {
 	for _, verif := range s.verifs {
 		if verbose {
 			if verif.Err != nil {
-				log.Printf("DKIM verification failed for %v: %v", verif.Domain, verif.Err)
+				log.Printf("DKIM verification failed for %q: %q", verif.Domain, verif.Err)
 			} else {
-				log.Printf("DKIM verification succeded for %v", verif.Domain)
+				log.Printf("DKIM verification succeded for %q", verif.Domain)
 			}
 		}
 
