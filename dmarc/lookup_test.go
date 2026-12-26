@@ -72,6 +72,19 @@ func expectRecord(t *testing.T, txt string, want Record) {
 	}
 }
 
+func TestParse_caseInsensitive(t *testing.T) {
+	expectRecord(t, "v=DMARC1; p=Reject", Record{Policy: PolicyReject})
+	expectRecord(t, "v=DMARC1; P=reject", Record{Policy: PolicyReject})
+	expectRecord(t, "V=DMARC1; P=Reject; SP=NONE; adkim=S; aspf=S; fo=D:S; rf=AFRF", Record{
+		DKIMAlignment:   AlignmentStrict,
+		SPFAlignment:    AlignmentStrict,
+		FailureOptions:  FailureDKIM | FailureSPF,
+		Policy:          PolicyReject,
+		ReportFormat:    []ReportFormat{ReportFormatAFRF},
+		SubdomainPolicy: PolicyNone,
+	})
+}
+
 func TestParse_whitespace(t *testing.T) {
 	expectRecord(t, "v = DMARC1 ; p = reject ; fo = 1 : d ; rf = afrf : x", Record{
 		FailureOptions: FailureAny | FailureDKIM,
