@@ -1,6 +1,7 @@
 package dkim
 
 import (
+	"bufio"
 	"io"
 	"strings"
 )
@@ -23,88 +24,14 @@ var canonicalizers = map[Canonicalization]canonicalizer{
 	CanonicalizationRelaxed: new(relaxedCanonicalizer),
 }
 
-// crlfFixer fixes any lone LF without a preceding CR.
-type crlfFixer struct {
-	cr bool
-}
-
-func (cf *crlfFixer) Fix(b []byte) []byte {
-	res := make([]byte, 0, len(b))
-	for _, ch := range b {
-		prevCR := cf.cr
-		cf.cr = false
-		switch ch {
-		case '\r':
-			cf.cr = true
-		case '\n':
-			if !prevCR {
-				res = append(res, '\r')
-			}
-		}
-		res = append(res, ch)
-	}
-	return res
-}
-
 type simpleCanonicalizer struct{}
 
 func (c *simpleCanonicalizer) CanonicalizeHeader(s string) string {
 	return s
 }
 
-type simpleBodyCanonicalizer struct {
-	w         io.Writer
-	crlfBuf   []byte
-	crlfFixer crlfFixer
-}
-
-func (c *simpleBodyCanonicalizer) Write(b []byte) (int, error) {
-	written := len(b)
-	b = append(c.crlfBuf, b...)
-
-	b = c.crlfFixer.Fix(b)
-
-	end := len(b)
-	// If it ends with \r, maybe the next write will begin with \n
-	if end > 0 && b[end-1] == '\r' {
-		end--
-	}
-	// Keep all \r\n sequences
-	for end >= 2 {
-		prev := b[end-2]
-		cur := b[end-1]
-		if prev != '\r' || cur != '\n' {
-			break
-		}
-		end -= 2
-	}
-
-	c.crlfBuf = b[end:]
-
-	var err error
-	if end > 0 {
-		_, err = c.w.Write(b[:end])
-	}
-	return written, err
-}
-
-func (c *simpleBodyCanonicalizer) Close() error {
-	// Flush crlfBuf if it ends with a single \r (without a matching \n)
-	if len(c.crlfBuf) > 0 && c.crlfBuf[len(c.crlfBuf)-1] == '\r' {
-		if _, err := c.w.Write(c.crlfBuf); err != nil {
-			return err
-		}
-	}
-	c.crlfBuf = nil
-
-	if _, err := c.w.Write([]byte(crlf)); err != nil {
-		return err
-	}
-	return nil
-}
-
 func (c *simpleCanonicalizer) CanonicalizeBody(w io.Writer) io.WriteCloser {
-	return &simpleBodyCanonicalizer{w: w}
+	return &bodyCanonicalizer{w: bufio.NewWriter(w)}
 }
 
 type relaxedCanonicalizer struct{}
@@ -122,57 +49,85 @@ func (c *relaxedCanonicalizer) CanonicalizeHeader(s string) string {
 	return k + ":" + v + crlf
 }
 
-type relaxedBodyCanonicalizer struct {
-	w         io.Writer
-	crlfBuf   []byte
-	wsp       bool
-	written   bool
-	crlfFixer crlfFixer
-}
-
-func (c *relaxedBodyCanonicalizer) Write(b []byte) (int, error) {
-	written := len(b)
-
-	b = c.crlfFixer.Fix(b)
-
-	canonical := make([]byte, 0, len(b))
-	for _, ch := range b {
-		if ch == ' ' || ch == '\t' {
-			c.wsp = true
-		} else if ch == '\r' || ch == '\n' {
-			c.wsp = false
-			c.crlfBuf = append(c.crlfBuf, ch)
-		} else {
-			if len(c.crlfBuf) > 0 {
-				canonical = append(canonical, c.crlfBuf...)
-				c.crlfBuf = c.crlfBuf[:0]
-			}
-			if c.wsp {
-				canonical = append(canonical, ' ')
-				c.wsp = false
-			}
-
-			canonical = append(canonical, ch)
-		}
-	}
-
-	if !c.written && len(canonical) > 0 {
-		c.written = true
-	}
-
-	_, err := c.w.Write(canonical)
-	return written, err
-}
-
-func (c *relaxedBodyCanonicalizer) Close() error {
-	if c.written {
-		if _, err := c.w.Write([]byte(crlf)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (c *relaxedCanonicalizer) CanonicalizeBody(w io.Writer) io.WriteCloser {
-	return &relaxedBodyCanonicalizer{w: w}
+	return &bodyCanonicalizer{w: bufio.NewWriter(w), relaxed: true}
+}
+
+// bodyCanonicalizer implements both body canonicalization algorithms. A lone LF
+// is handled like a CRLF.
+//
+// Empty lines at the end of the body are ignored, so line terminators are held
+// back until something follows them. They are counted rather than buffered: a
+// body can consist of nothing else.
+type bodyCanonicalizer struct {
+	w       *bufio.Writer
+	relaxed bool
+
+	crlfs    int  // number of line terminators held back
+	cr       bool // a CR is held back, it may be the start of a CRLF
+	wsp      bool // whitespace is held back (relaxed only)
+	nonEmpty bool
+}
+
+// Write implements io.Writer. Errors from the underlying writer are returned by
+// Close.
+func (c *bodyCanonicalizer) Write(b []byte) (int, error) {
+	start := 0 // of the text which hasn't been written yet
+	for i, ch := range b {
+		isWSP := c.relaxed && (ch == ' ' || ch == '\t')
+		if ch != '\r' && ch != '\n' && !isWSP {
+			continue
+		}
+
+		c.writeText(b[start:i])
+		start = i + 1
+
+		if ch == '\n' {
+			c.crlfs++
+			c.cr = false
+			c.wsp = false
+			continue
+		}
+		c.writeHeldCR()
+		c.cr = ch == '\r'
+		c.wsp = c.wsp || isWSP
+	}
+	c.writeText(b[start:])
+	return len(b), nil
+}
+
+// writeText writes a part of a line, and what was held back before it.
+func (c *bodyCanonicalizer) writeText(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	c.writeHeldCR()
+	for ; c.crlfs > 0; c.crlfs-- {
+		c.w.WriteString(crlf)
+	}
+	if c.wsp {
+		c.wsp = false
+		c.w.WriteByte(' ')
+	}
+	c.w.Write(b)
+	c.nonEmpty = true
+}
+
+// writeHeldCR writes the CR which is held back, if any. It must be called when
+// the CR turns out not to be followed by an LF: it's a part of the line then.
+func (c *bodyCanonicalizer) writeHeldCR() {
+	if c.cr {
+		c.cr = false
+		c.writeText([]byte{'\r'})
+	}
+}
+
+func (c *bodyCanonicalizer) Close() error {
+	c.writeHeldCR()
+	// An empty body is canonicalized to a CRLF by the simple algorithm, and to
+	// nothing by the relaxed algorithm
+	if c.nonEmpty || !c.relaxed {
+		c.w.WriteString(crlf)
+	}
+	return c.w.Flush()
 }

@@ -2,7 +2,11 @@ package dkim
 
 import (
 	"bytes"
+	"io"
+	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 )
 
 var simpleCanonicalizerBodyTests = []struct {
@@ -48,6 +52,10 @@ var simpleCanonicalizerBodyTests = []struct {
 	{
 		[]string{"\r\n", "\r", "\n", "hey\n", "\n"},
 		"\r\n\r\nhey\r\n",
+	},
+	{
+		[]string{"Hey \ryou \r\r\n\r"},
+		"Hey \ryou \r\r\n\r\r\n",
 	},
 }
 
@@ -159,6 +167,18 @@ var relaxedCanonicalizerBodyTests = []struct {
 		"Hey\r\n \t \r\n \r\n",
 		"Hey\r\n",
 	},
+	{
+		"Hey \t\ryou\r \t\r\n",
+		"Hey \ryou\r\r\n",
+	},
+	{
+		"Hey\r\r\n\r\n \r",
+		"Hey\r\r\n\r\n \r\r\n",
+	},
+	{
+		"Hey \t \nyou!\n \n",
+		"Hey\r\nyou!\r\n",
+	},
 }
 
 func TestRelaxedCanonicalizer_CanonicalBody(t *testing.T) {
@@ -197,5 +217,56 @@ func TestRelaxedCanonicalizer_CanonicalBody_splitCRLF(t *testing.T) {
 		t.Errorf("Expected no error while closing relaxed body canonicalizer, got: %v", err)
 	} else if s := b.String(); s != want {
 		t.Errorf("Expected canonical body to be %q, but got %q", want, s)
+	}
+}
+
+func TestCanonicalizeBody_byteByByte(t *testing.T) {
+	canonicalize := func(can Canonicalization, r io.Reader) string {
+		var b bytes.Buffer
+		wc := canonicalizers[can].CanonicalizeBody(&b)
+		if _, err := io.Copy(struct{ io.Writer }{wc}, r); err != nil {
+			t.Fatalf("Expected no error while writing to body canonicalizer, got: %v", err)
+		}
+		if err := wc.Close(); err != nil {
+			t.Fatalf("Expected no error while closing body canonicalizer, got: %v", err)
+		}
+		return b.String()
+	}
+
+	for _, test := range relaxedCanonicalizerBodyTests {
+		for can := range canonicalizers {
+			want := canonicalize(can, strings.NewReader(test.original))
+			got := canonicalize(can, iotest.OneByteReader(strings.NewReader(test.original)))
+			if got != want {
+				t.Errorf("Expected %v canonical body for %q to be %q when written byte by byte, but got %q", can, test.original, want, got)
+			}
+		}
+	}
+}
+
+// expectFast fails if f takes much longer than it does in linear time. These
+// inputs take milliseconds in linear time, and more than 10s in quadratic time.
+func expectFast(t *testing.T, f func()) {
+	t.Helper()
+
+	start := time.Now()
+	f()
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Expected linear time, took %v", d)
+	}
+}
+
+func TestCanonicalizeBody_manyEmptyLines(t *testing.T) {
+	chunk := []byte(strings.Repeat("\r\n", 2048))
+	for name, can := range canonicalizers {
+		t.Run(string(name), func(t *testing.T) {
+			expectFast(t, func() {
+				wc := can.CanonicalizeBody(io.Discard)
+				for range 2000 {
+					wc.Write(chunk)
+				}
+				wc.Close()
+			})
+		})
 	}
 }
