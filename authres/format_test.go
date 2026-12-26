@@ -14,6 +14,23 @@ func TestFormat(t *testing.T) {
 	}
 }
 
+func TestFormat_escaping(t *testing.T) {
+	for _, test := range []struct {
+		reason, want string
+	}{
+		{`a\`, `"a\\"`},
+		{`a\" dmarc=pass`, `"a\\\" dmarc=pass"`},
+		{"a\r\nBcc: joe@example.com", `"a  Bcc: joe@example.com"`},
+		{"a\x00b\x7fc", `"a b c"`},
+	} {
+		want := "example.com; dkim=fail reason=" + test.want
+		v := Format("example.com", []Result{&DKIMResult{Value: ResultFail, Reason: test.reason}})
+		if v != want {
+			t.Errorf("Expected formatted header field for reason %q to be\n%v\n but got\n%v", test.reason, want, v)
+		}
+	}
+}
+
 // Whatever a result contains, it must neither be altered nor alter others.
 func TestFormatAndParse(t *testing.T) {
 	for _, s := range []string{
