@@ -120,7 +120,7 @@ func Parse(txt string) (*Record, error) {
 	}
 
 	for f := range strings.SplitSeq(params["rf"], ":") {
-		if ReportFormat(strings.TrimSpace(f)) == ReportFormatAFRF {
+		if strings.EqualFold(strings.TrimSpace(f), string(ReportFormatAFRF)) {
 			rec.ReportFormat = append(rec.ReportFormat, ReportFormatAFRF)
 		}
 	}
@@ -156,23 +156,23 @@ func parseParams(s string) map[string]string {
 	for pair := range strings.SplitSeq(s, ";") {
 		k, v, ok := strings.Cut(pair, "=")
 		if ok {
-			params[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			params[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
 		}
 	}
 	return params
 }
 
 func parsePolicy(s, param string) (Policy, error) {
-	switch s {
-	case "none", "quarantine", "reject":
-		return Policy(s), nil
+	switch p := Policy(strings.ToLower(s)); p {
+	case PolicyNone, PolicyQuarantine, PolicyReject:
+		return p, nil
 	default:
 		return "", fmt.Errorf("dmarc: invalid policy for parameter '%v'", param)
 	}
 }
 
 func parseAlignmentMode(s string) AlignmentMode {
-	if AlignmentMode(s) == AlignmentStrict {
+	if strings.EqualFold(s, string(AlignmentStrict)) {
 		return AlignmentStrict
 	}
 	return AlignmentRelaxed
@@ -181,7 +181,7 @@ func parseAlignmentMode(s string) AlignmentMode {
 func parseFailureOptions(s string) FailureOptions {
 	var opts FailureOptions
 	for o := range strings.SplitSeq(s, ":") {
-		switch strings.TrimSpace(o) {
+		switch strings.ToLower(strings.TrimSpace(o)) {
 		case "0":
 			opts |= FailureAll
 		case "1":
