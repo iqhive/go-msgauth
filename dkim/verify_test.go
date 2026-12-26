@@ -382,6 +382,8 @@ func TestVerify_otherSignatureSigned(t *testing.T) {
 }
 
 func TestVerify_identifier(t *testing.T) {
+	const noSubdomainsKey = dnsPublicKey + "; t=y:s"
+
 	for _, test := range []struct {
 		identifier, record string
 		valid              bool
@@ -394,6 +396,9 @@ func TestVerify_identifier(t *testing.T) {
 		{"example.com", dnsPublicKey, false},
 		{"football.example.com", dnsPublicKey, false},
 		{"evil.org/.example.com", dnsPublicKey, false},
+		{"@example.com", noSubdomainsKey, true},
+		{"joe@Example.com", noSubdomainsKey, true},
+		{"joe@football.example.com", noSubdomainsKey, false},
 	} {
 		sig := signRaw(t, "d=example.com; h=From; i="+test.identifier, fromField)
 		err := verifyWithRecord(t, sig+mailString, test.record)[0].Err
@@ -409,6 +414,11 @@ func TestVerify_identifier(t *testing.T) {
 	sig := signRaw(t, "d=example.uk; h=From; i=@example.u\u212a", fromField)
 	if err := verifyWithRecord(t, sig+mailString, dnsPublicKey)[0].Err; !IsPermFail(err) {
 		t.Errorf("Expected permfail for a similar domain, got: %v", err)
+	}
+
+	sig = signRaw(t, "d=example.com; h=From", fromField)
+	if err := verifyWithRecord(t, sig+mailString, noSubdomainsKey)[0].Err; err != nil {
+		t.Errorf("Expected a signature without i= to be valid, got: %v", err)
 	}
 }
 
