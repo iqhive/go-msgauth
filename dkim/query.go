@@ -75,9 +75,10 @@ func queryDNSTXT(domain, selector string, txtLookup txtLookupFunc) (*queryResult
 	}
 
 	txts, err := txtLookup(selector + "._domainkey." + domain)
-	if netErr, ok := err.(net.Error); ok && netErr.Temporary() {
-		return nil, tempFailError("key unavailable: " + err.Error())
-	} else if err != nil {
+	if err != nil {
+		if isTempLookupError(err) {
+			return nil, tempFailError("key unavailable: " + err.Error())
+		}
 		return nil, permFailError("no key for signature: " + err.Error())
 	}
 
@@ -104,6 +105,16 @@ func queryDNSTXT(domain, selector string, txtLookup txtLookupFunc) (*queryResult
 // it would report the outcome for the last suffix, usually "not found".
 func lookupTXT(name string) ([]string, error) {
 	return net.LookupTXT(strings.TrimSuffix(name, ".") + ".")
+}
+
+// isTempLookupError returns true if a DNS lookup failed for another reason than
+// a missing record.
+func isTempLookupError(err error) bool {
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok {
+		return !dnsErr.IsNotFound
+	}
+	netErr, ok := errors.AsType[net.Error](err)
+	return ok && netErr.Temporary()
 }
 
 // maxRSAKeyBits caps RSA moduli from DKIM key records. RFC 8301 section 3.2
