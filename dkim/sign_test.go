@@ -162,3 +162,61 @@ func TestSign_invalidOptions(t *testing.T) {
 	}
 	options.HeaderKeys = nil
 }
+
+func TestSign_invalidTagValues(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		alter func(options *SignOptions)
+	}{
+		{"line break in domain", func(o *SignOptions) { o.Domain = "example.org\r\nBcc: joe@example.com" }},
+		{"semicolon in domain", func(o *SignOptions) { o.Domain = "example.org; x=1" }},
+		{"line break in selector", func(o *SignOptions) { o.Selector = "brisbane;\r\nBcc: joe@example.com" }},
+		{"lone line feed in selector", func(o *SignOptions) { o.Selector = "brisbane\n" }},
+		{"semicolon in selector", func(o *SignOptions) { o.Selector = "brisbane; x=1" }},
+		{"line break in identifier", func(o *SignOptions) { o.Identifier = "a\r\nBcc: joe@example.org" }},
+		{"semicolon in identifier", func(o *SignOptions) { o.Identifier = "a;x=1@example.org" }},
+		{"identifier without domain", func(o *SignOptions) { o.Identifier = "example.org" }},
+		{"identifier of another domain", func(o *SignOptions) { o.Identifier = "joe@example.com" }},
+		{"identifier of a similar domain", func(o *SignOptions) { o.Identifier = "joe@badexample.org" }},
+		{"line break in header key", func(o *SignOptions) { o.HeaderKeys = []string{"From", "To\r\nBcc: joe@example.com"} }},
+		{"semicolon in header key", func(o *SignOptions) { o.HeaderKeys = []string{"From", "To;"} }},
+		{"space in header key", func(o *SignOptions) { o.HeaderKeys = []string{"From", " To"} }},
+		{"colon in header key", func(o *SignOptions) { o.HeaderKeys = []string{"From", "To:"} }},
+		{"empty header key", func(o *SignOptions) { o.HeaderKeys = []string{"From", ""} }},
+		{"line break in query method", func(o *SignOptions) { o.QueryMethods = []QueryMethod{"dns/txt\r\nBcc: joe@example.com"} }},
+	} {
+		options := &SignOptions{Domain: "example.org", Selector: "brisbane", Signer: testPrivateKey}
+		test.alter(options)
+
+		var b bytes.Buffer
+		if err := Sign(&b, strings.NewReader(mailString), options); err == nil {
+			t.Errorf("%v: expected an error, got message:\n%v", test.name, b.String())
+		}
+	}
+}
+
+func TestSign_validTagValues(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		alter func(options *SignOptions)
+	}{
+		{"identifier", func(o *SignOptions) { o.Identifier = "joe@example.org" }},
+		{"identifier without local part", func(o *SignOptions) { o.Identifier = "@Example.org" }},
+		{"identifier in subdomain", func(o *SignOptions) { o.Identifier = "joe@football.example.org" }},
+		{"internationalized identifier", func(o *SignOptions) { o.Identifier = "jos\u00e9@example.org" }},
+		{"internationalized domain", func(o *SignOptions) { o.Domain = "b\u00fccher.example"; o.Selector = "\u00e9t\u00e9" }},
+		{"query method", func(o *SignOptions) { o.QueryMethods = []QueryMethod{QueryMethodDNSTXT} }},
+		{"missing header field", func(o *SignOptions) { o.HeaderKeys = []string{"From", "from", "X-Missing"} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options := &SignOptions{Domain: "example.org", Selector: "brisbane", Signer: testPrivateKey}
+			test.alter(options)
+
+			var b bytes.Buffer
+			if err := Sign(&b, strings.NewReader(mailString), options); err != nil {
+				t.Fatalf("Expected no error while signing mail, got: %v", err)
+			}
+			expectVerified(t, b.String(), 1)
+		})
+	}
+}
