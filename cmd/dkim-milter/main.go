@@ -87,6 +87,11 @@ header field is inserted.
 When -d, -k and -s are provided, messages matching the domain(s) are signed.
 dkim-keygen can be used to generate a private key.
 
+The sender isn't authenticated: a message is signed if its From (or Sender)
+header field matches, whoever sent it. Only enable signing for a mail server
+which authenticates its clients, not for one which receives mail from the
+Internet, or else forged messages will be signed too.
+
 Options:
 `
 
