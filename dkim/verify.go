@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -467,8 +466,17 @@ func stripWhitespace(s string) string {
 	}, s)
 }
 
-var sigRegex = regexp.MustCompile(`(b\s*=)[^;]+`)
-
+// removeSignature removes the value of the b= tag from a DKIM-Signature field.
+// It splits tags like parseHeaderParams does: "b=" can also be found in the
+// name or in the value of another tag.
 func removeSignature(s string) string {
-	return sigRegex.ReplaceAllString(s, "$1")
+	name, value, _ := strings.Cut(s, ":")
+	tags := strings.Split(value, ";")
+	for i, tag := range tags {
+		k, _, ok := strings.Cut(tag, "=")
+		if ok && strings.TrimSpace(k) == "b" {
+			tags[i] = k + "="
+		}
+	}
+	return name + ":" + strings.Join(tags, ";")
 }
