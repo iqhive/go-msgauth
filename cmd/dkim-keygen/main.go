@@ -115,7 +115,10 @@ func writePrivKey(privKey privateKey) {
 }
 
 func printPubKey(pubKey crypto.PublicKey) {
-	var pubBytes []byte
+	var (
+		keyType  string
+		pubBytes []byte
+	)
 	switch pubKey := pubKey.(type) {
 	case *rsa.PublicKey:
 		// RFC 6376 is inconsistent about whether RSA public keys should
@@ -124,12 +127,14 @@ func printPubKey(pubKey crypto.PublicKey) {
 		// proposes allowing both.  We use SubjectPublicKeyInfo for
 		// consistency with other implementations including opendkim,
 		// Gmail, and Fastmail.
+		keyType = "rsa"
 		var err error
 		pubBytes, err = x509.MarshalPKIXPublicKey(pubKey)
 		if err != nil {
 			log.Fatalf("Failed to marshal public key: %v", err)
 		}
 	case ed25519.PublicKey:
+		keyType = "ed25519"
 		pubBytes = pubKey
 	default:
 		panic("unreachable")

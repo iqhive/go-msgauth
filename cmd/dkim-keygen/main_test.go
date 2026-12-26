@@ -49,3 +49,21 @@ func TestGenerate(t *testing.T) {
 		}
 	}
 }
+
+// The key type must not have to be specified again.
+func TestRead(t *testing.T) {
+	for _, keyType := range []string{"rsa", "ed25519"} {
+		filename := filepath.Join(t.TempDir(), "dkim.priv")
+
+		want, stderr, err := keygen(t, "-t", keyType, "-b", "1024", "-f", filename)
+		if err != nil {
+			t.Fatalf("Failed to generate %v key: %v\n%v", keyType, err, stderr)
+		}
+		got, stderr, err := keygen(t, "-y", "-f", filename)
+		if err != nil {
+			t.Errorf("Failed to read %v key: %v\n%v", keyType, err, stderr)
+		} else if got != want {
+			t.Errorf("Expected record of the key read to be\n%v\n but got\n%v", want, got)
+		}
+	}
+}
