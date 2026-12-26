@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
@@ -120,7 +121,8 @@ type session struct {
 	authResDelete []int // per header name, 1-based indices
 	headerBuf     bytes.Buffer
 
-	signDomain     string
+	fromDomain     string // empty if it shouldn't be signed for
+	senderDomain   string // empty if it shouldn't be signed for
 	signHeaderKeys []string
 
 	timeout *time.Timer
@@ -187,10 +189,11 @@ func (s *session) MailFrom(from string, m *milter.Modifier) (milter.Response, er
 }
 
 func (s *session) Header(name string, value string, m *milter.Modifier) (milter.Response, error) {
-	if strings.EqualFold(name, "From") || strings.EqualFold(name, "Sender") {
-		if domain := matchSignDomain(value); domain != "" {
-			s.signDomain = domain
-		}
+	switch strings.ToLower(name) {
+	case "from":
+		s.fromDomain = matchSignDomain(value)
+	case "sender":
+		s.senderDomain = matchSignDomain(value)
 	}
 
 	for _, k := range signHeaderKeys {
@@ -255,9 +258,9 @@ func (s *session) Headers(h textproto.MIMEHeader, m *milter.Modifier) (milter.Re
 	}
 
 	// Sign if necessary
-	if s.signDomain != "" {
+	if domain := cmp.Or(s.fromDomain, s.senderDomain); domain != "" {
 		opts := dkim.SignOptions{
-			Domain:       s.signDomain,
+			Domain:       domain,
 			Selector:     selector,
 			Signer:       privateKey,
 			HeaderKeys:   s.signHeaderKeys,
