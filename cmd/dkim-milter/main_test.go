@@ -1,9 +1,13 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,9 +16,36 @@ import (
 
 const testIdentity = "mx.example.com"
 
+// listener accepts connections which can be lost while the milter writes.
+type listener struct {
+	net.Listener
+	lost atomic.Bool
+}
+
+func (l *listener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return conn{c, &l.lost}, nil
+}
+
+type conn struct {
+	net.Conn
+	lost *atomic.Bool
+}
+
+func (c conn) Write(b []byte) (int, error) {
+	if c.lost.Load() {
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(b)
+}
+
 // mta sends messages to a milter like Postfix does.
 type mta struct {
 	t    *testing.T
+	ln   *listener
 	sess *milter.ClientSession
 }
 
@@ -22,10 +53,11 @@ func newMTA(t *testing.T) *mta {
 	t.Helper()
 
 	identity = testIdentity
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Failed to listen: %v", err)
 	}
+	ln := &listener{Listener: l}
 	s := milter.Server{
 		NewMilter: func() milter.Milter { return new(session) },
 		Actions:   milter.OptAddHeader | milter.OptChangeHeader,
@@ -51,7 +83,7 @@ func newMTA(t *testing.T) *mta {
 		t.Fatalf("Failed to connect to milter: %v", err)
 	}
 	t.Cleanup(func() { sess.Close() })
-	return &mta{t, sess}
+	return &mta{t, ln, sess}
 }
 
 // sendHeader sends the header fields of a message, as they are in the message.
@@ -173,4 +205,72 @@ func TestVerify_deleteAuthRes(t *testing.T) {
 		expectHeader(t, m.send(forged, other, forged, forged, testFrom, spf, forged), resultNone, other, testFrom, spf)
 		expectHeader(t, m.send(other, spf, testFrom), resultNone, other, spf, testFrom)
 	}
+}
+
+func TestAbort(t *testing.T) {
+	enableSigning(t, "example.org")
+	m := newMTA(t)
+	m.send(testFrom)
+	if err := m.sess.Abort(); err != nil { // Postfix also does this after a message
+		t.Fatalf("Failed to abort: %v", err)
+	}
+	before := runtime.NumGoroutine()
+
+	for i := range 20 {
+		if i%2 == 0 {
+			m.sendHeader([]string{
+				"Authentication-Results: mx.example.com; dkim=pass header.d=example.org",
+				"DKIM-Signature: v=1; a=foo",
+				testFrom,
+			})
+		} else if _, err := m.sess.HeaderField("DKIM-Signature", "v=1; a=foo"); err != nil {
+			t.Fatalf("Failed to send field: %v", err)
+		}
+		if err := m.sess.Abort(); err != nil {
+			t.Fatalf("Failed to abort: %v", err)
+		}
+	}
+
+	// Nothing is left of the aborted messages
+	const from = "From: Joe <joe@example.net>"
+	expectHeader(t, m.send(from), resultNone, from)
+	expectGoroutines(t, before)
+}
+
+func expectGoroutines(t *testing.T, n int) {
+	t.Helper()
+
+	// The last goroutines may still be returning
+	for deadline := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Expected %v goroutines, got %v", n, runtime.NumGoroutine())
+		}
+	}
+}
+
+// Nothing must be left of a message if an error occurs at its end.
+func TestEnd_error(t *testing.T) {
+	enableSigning(t, "example.org")
+	before := runtime.NumGoroutine()
+	m := newMTA(t)
+	m.sendHeader([]string{testFrom, "Authentication-Results: mx.example.com; dkim=pass"})
+	if _, err := m.sess.BodyChunk([]byte(testBody)); err != nil {
+		t.Fatalf("Failed to send body: %v", err)
+	}
+	m.ln.lost.Store(true)
+	if _, _, err := m.sess.End(); err == nil {
+		t.Error("Expected an error when the milter can't answer")
+	}
+	expectGoroutines(t, before+1) // the server is still running
+}
+
+func enableSigning(t *testing.T, patterns ...string) {
+	t.Helper()
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("Failed to generate key: %v", err)
+	}
+	signDomains, selector, privateKey = patterns, "sel", key
+	t.Cleanup(func() { signDomains, selector, privateKey = nil, "", nil })
 }

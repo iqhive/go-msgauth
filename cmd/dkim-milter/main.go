@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -60,6 +61,8 @@ var signHeaderKeys = []string{
 }
 
 const maxVerifications = 5
+
+var errAborted = errors.New("dkim-milter: message aborted")
 
 const usage = `usage: dkim-milter [options....]
 
@@ -249,6 +252,25 @@ func (s *session) Headers(h textproto.MIMEHeader, m *milter.Modifier) (milter.Re
 	return s.BodyChunk(s.headerBuf.Bytes(), m)
 }
 
+// Abort may be called at any time, even if there is no message. The session is
+// then used for the next message.
+func (s *session) Abort(m *milter.Modifier) error {
+	if s.pw != nil {
+		s.stop(errAborted)
+	}
+	*s = session{}
+	return nil
+}
+
+// stop makes sure that nothing is left running for the message.
+func (s *session) stop(err error) {
+	s.pw.CloseWithError(err)
+	if s.signer != nil {
+		s.signer.Close()
+	}
+	<-s.done
+}
+
 func (s *session) BodyChunk(chunk []byte, m *milter.Modifier) (milter.Response, error) {
 	if _, err := s.pw.Write(chunk); err != nil {
 		return nil, err
@@ -262,6 +284,8 @@ func (s *session) BodyChunk(chunk []byte, m *milter.Modifier) (milter.Response, 
 }
 
 func (s *session) Body(m *milter.Modifier) (milter.Response, error) {
+	defer s.stop(errAborted)
+
 	if err := s.pw.Close(); err != nil {
 		return nil, err
 	}
