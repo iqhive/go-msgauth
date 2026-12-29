@@ -1,7 +1,13 @@
 package dkim
 
 import (
+	"bytes"
+	"crypto"
+	cryptorand "crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"reflect"
@@ -293,4 +299,224 @@ func TestVerify_tooManySignatures(t *testing.T) {
 	if len(verifs) != options.MaxVerifications {
 		t.Fatalf("Expected %v verifications, got %v", options.MaxVerifications, len(verifs))
 	}
+}
+
+const mailBodyHash = "2jUSOH9NhtVGCQWNr9BrIAPreKQjO6Sn7XIkfJVOzv8="
+
+// signRaw builds a DKIM-Signature field with arbitrary tags, using the simple
+// header canonicalization. Hashing is done independently from the package.
+func signRaw(t *testing.T, tags string, signedFields ...string) string {
+	t.Helper()
+
+	field := "DKIM-Signature: v=1; a=rsa-sha256; s=brisbane; bh=" + mailBodyHash + "; " + tags + "; b="
+	hashed := sha256.Sum256([]byte(strings.Join(signedFields, "") + field))
+	sig, err := testPrivateKey.Sign(cryptorand.Reader, hashed[:], crypto.SHA256)
+	if err != nil {
+		t.Fatalf("Expected no error while signing, got: %v", err)
+	}
+	return field + base64.StdEncoding.EncodeToString(sig) + "\r\n"
+}
+
+// verifyWithLookup verifies all signatures with a custom public key lookup.
+func verifyWithLookup(t *testing.T, msg string, lookup func(string) ([]string, error)) []*Verification {
+	t.Helper()
+
+	queryMethods[QueryMethodDNSTXT] = queryDNSTXT
+	defer func() { queryMethods[QueryMethodDNSTXT] = queryTest }()
+
+	verifs, err := VerifyWithOptions(strings.NewReader(msg), &VerifyOptions{LookupTXT: lookup})
+	if err != nil {
+		t.Fatalf("Expected no error while verifying, got: %v", err)
+	}
+	return verifs
+}
+
+func verifyWithRecord(t *testing.T, msg, record string) []*Verification {
+	t.Helper()
+	return verifyWithLookup(t, msg, func(string) ([]string, error) {
+		return []string{record}, nil
+	})
+}
+
+func expectVerified(t *testing.T, msg string, n int) {
+	t.Helper()
+
+	verifs := verifyWithRecord(t, msg, dnsPublicKey)
+	if len(verifs) != n {
+		t.Fatalf("Expected %v verifications, got %v", n, len(verifs))
+	}
+	for i, v := range verifs {
+		if v.Err != nil {
+			t.Errorf("Expected signature %v to be valid, got: %v", i, v.Err)
+		}
+	}
+}
+
+const fromField = "From: Joe SixPack <joe@football.example.com>\r\n"
+
+func TestVerify_signatureTagRemoval(t *testing.T) {
+	for _, tags := range []string{
+		"d=example.com; h=From; z=From:Bob=20Smith=20<b=40example.com>",
+		"d=example.com; h=From; i=b=joe@example.com",
+		"d=example.com; h=From; xb=foo",
+	} {
+		t.Run(tags, func(t *testing.T) {
+			expectVerified(t, signRaw(t, tags, fromField)+mailString, 1)
+		})
+	}
+}
+
+func TestVerify_otherSignatureSigned(t *testing.T) {
+	inner := signRaw(t, "d=example.com; h=From", fromField)
+	// One DKIM-Signature field more than there are is listed, to prevent
+	// signatures from being added
+	outer := signRaw(t, "d=example.com; h=From:DKIM-Signature:DKIM-Signature", fromField, inner)
+
+	expectVerified(t, outer+inner+mailString, 2)
+	// Relays may insert fields in any order
+	expectVerified(t, inner+outer+mailString, 2)
+
+	verifs := verifyWithRecord(t, "DKIM-Signature: v=1\r\n"+outer+inner+mailString, dnsPublicKey)
+	if !isFail(verifs[1].Err) {
+		t.Errorf("Expected a signature added on top to break the one which forbids it, got: %v", verifs[1].Err)
+	}
+}
+
+func TestVerify_identifier(t *testing.T) {
+	const noSubdomainsKey = dnsPublicKey + "; t=y:s"
+
+	for _, test := range []struct {
+		identifier, record string
+		valid              bool
+	}{
+		{"@example.com", dnsPublicKey, true},
+		{"joe@Example.com", dnsPublicKey, true},
+		{"joe@football.example.com", dnsPublicKey, true},
+		{`"a@evil.org"@example.com`, dnsPublicKey, true},
+		{"joe@badexample.com", dnsPublicKey, false},
+		{"example.com", dnsPublicKey, false},
+		{"football.example.com", dnsPublicKey, false},
+		{"evil.org/.example.com", dnsPublicKey, false},
+		{"@example.com", noSubdomainsKey, true},
+		{"joe@Example.com", noSubdomainsKey, true},
+		{"joe@football.example.com", noSubdomainsKey, false},
+	} {
+		sig := signRaw(t, "d=example.com; h=From; i="+test.identifier, fromField)
+		err := verifyWithRecord(t, sig+mailString, test.record)[0].Err
+		if test.valid && err != nil {
+			t.Errorf("Expected i=%v to be valid with key %q, got: %v", test.identifier, test.record, err)
+		}
+		if !test.valid && !IsPermFail(err) {
+			t.Errorf("Expected permfail for i=%v with key %q, got: %v", test.identifier, test.record, err)
+		}
+	}
+
+	// Only the case of ASCII letters is ignored: KELVIN SIGN isn't a "k"
+	sig := signRaw(t, "d=example.uk; h=From; i=@example.u\u212a", fromField)
+	if err := verifyWithRecord(t, sig+mailString, dnsPublicKey)[0].Err; !IsPermFail(err) {
+		t.Errorf("Expected permfail for a similar domain, got: %v", err)
+	}
+
+	sig = signRaw(t, "d=example.com; h=From", fromField)
+	if err := verifyWithRecord(t, sig+mailString, noSubdomainsKey)[0].Err; err != nil {
+		t.Errorf("Expected a signature without i= to be valid, got: %v", err)
+	}
+}
+
+func TestVerify_expiration(t *testing.T) {
+	for _, test := range []struct {
+		tags  string
+		valid bool
+	}{
+		{"t=424242; x=424243", true},
+		{"x=424243", true},
+		{"t=1; x=424241", false},
+		{"t=424300; x=424300", false},
+		{"t=424300; x=424299", false},
+	} {
+		sig := signRaw(t, "d=example.com; h=From; "+test.tags, fromField)
+		err := verifyWithRecord(t, sig+mailString, dnsPublicKey)[0].Err
+		if test.valid && err != nil {
+			t.Errorf("Expected %q to be valid, got: %v", test.tags, err)
+		}
+		if !test.valid && !IsPermFail(err) {
+			t.Errorf("Expected permfail for %q, got: %v", test.tags, err)
+		}
+	}
+}
+
+func signRelaxed(t *testing.T, msg string) string {
+	t.Helper()
+
+	var b bytes.Buffer
+	err := Sign(&b, strings.NewReader(msg), &SignOptions{
+		Domain:                 "example.org",
+		Selector:               "brisbane",
+		Signer:                 testPrivateKey,
+		HeaderCanonicalization: CanonicalizationRelaxed,
+		BodyCanonicalization:   CanonicalizationRelaxed,
+	})
+	if err != nil {
+		t.Fatalf("Expected no error while signing mail, got: %v", err)
+	}
+	signed := b.String()
+	expectVerified(t, signed, 1)
+	return signed
+}
+
+// Some software takes a lone CR for a line break, so it must not be ignored.
+func TestVerify_addedCR(t *testing.T) {
+	for _, test := range []struct {
+		name, msg, altered string
+	}{
+		{"lone CR at the end of the body", "\r\nHi.\r\n", "\r\nHi.\r\n\r"},
+		{"whitespace before a lone CR", "\r\na\rb\r\n", "\r\na \t\rb\r\n"},
+		{"lone CR instead of a space in the header", "Subject: a b\r\n\r\nHi.\r\n", "Subject: a\rb\r\n\r\nHi.\r\n"},
+	} {
+		signed := signRelaxed(t, fromField+test.msg)
+		altered := strings.TrimSuffix(signed, test.msg) + test.altered
+		if err := verifyWithRecord(t, altered, dnsPublicKey)[0].Err; !isFail(err) {
+			t.Errorf("Expected signature to be broken by a %v, got: %v", test.name, err)
+		}
+	}
+}
+
+func TestVerify_lookupError(t *testing.T) {
+	timeout := &net.DNSError{Err: "i/o timeout", Name: "example.com", IsTimeout: true}
+	refused := &net.DNSError{Err: "server misbehaving", Name: "example.com"}
+	notFound := &net.DNSError{Err: "no such host", Name: "example.com", IsNotFound: true}
+
+	for _, test := range []struct {
+		err  error
+		temp bool
+	}{
+		{timeout, true},
+		{fmt.Errorf("lookup failed: %w", timeout), true},
+		{refused, true},
+		{notFound, false},
+		{fmt.Errorf("lookup failed: %w", notFound), false},
+		{errors.New("no records"), false},
+	} {
+		verifs := verifyWithLookup(t, verifiedMailStringCRLF(), func(string) ([]string, error) {
+			return nil, test.err
+		})
+		err := verifs[0].Err
+		if test.temp && !IsTempFail(err) {
+			t.Errorf("Expected tempfail for %#v, got: %v", test.err, err)
+		}
+		if !test.temp && !IsPermFail(err) {
+			t.Errorf("Expected permfail for %#v, got: %v", test.err, err)
+		}
+	}
+}
+
+func verifiedMailStringCRLF() string {
+	return strings.ReplaceAll(verifiedMailString, "\n", "\r\n")
+}
+
+func TestVerify_manyHeaderFields(t *testing.T) {
+	const n = 40000
+	sig := signRaw(t, "d=example.com; h=From"+strings.Repeat(":a", n), fromField)
+	msg := sig + strings.Repeat("b:\r\n", n) + mailString
+	expectFast(t, func() { expectVerified(t, msg, 1) })
 }
