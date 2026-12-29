@@ -27,6 +27,8 @@ func Format(identity string, results []Result) string {
 
 func resultMethod(r Result) string {
 	switch r := r.(type) {
+	case *ARCResult:
+		return "arc"
 	case *AuthResult:
 		return "auth"
 	case *DKIMResult:
@@ -91,6 +93,8 @@ var tspecials = map[rune]struct{}{
 	'/': {}, '[': {}, ']': {}, '?': {}, '=': {},
 }
 
+var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 func formatValue(s string) string {
 	// value := token / quoted-string
 	// token := 1*<any (US-ASCII) CHAR except SPACE, CTLs,
@@ -101,15 +105,24 @@ func formatValue(s string) string {
 	//               ; Must be in quoted-string,
 	//               ; to use within parameter values
 
+	// Control characters can't be represented, not even in a quoted-string. In
+	// particular, a line break would inject a header field.
+	s = strings.Map(func(ch rune) rune {
+		if ch != '\t' && unicode.IsControl(ch) {
+			return ' '
+		}
+		return ch
+	}, s)
+
 	shouldQuote := false
 	for _, ch := range s {
-		if _, special := tspecials[ch]; ch <= ' ' /* SPACE or CTL */ || special {
+		if _, special := tspecials[ch]; ch <= ' ' /* SPACE or HTAB */ || special {
 			shouldQuote = true
 		}
 	}
 
 	if shouldQuote {
-		return `"` + strings.Replace(s, `"`, `\"`, -1) + `"`
+		return `"` + quoteEscaper.Replace(s) + `"`
 	}
 	return s
 }
